@@ -4,7 +4,8 @@ on:
   push:
     branches: [main, develop]
   pull_request:
-    branches: [main, develop]
+    # claude/** covers stacked PRs (e.g. S3 on top of the S1 branch).
+    branches: [main, develop, 'claude/**']
 
 # Cancel in-progress runs for the same branch/PR
 concurrency:
@@ -105,6 +106,8 @@ jobs:
         run: |
           echo "Checking Edge Functions..."
           for dir in supabase/functions/*/; do
+            # _shared holds modules imported by functions; it is not deployed.
+            case "$(basename "$dir")" in _*) continue ;; esac
             if [ -f "$dir/index.ts" ]; then
               echo "  ✅ $(basename $dir)/index.ts exists"
             else
