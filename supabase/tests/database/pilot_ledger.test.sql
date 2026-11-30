@@ -5,7 +5,7 @@
 BEGIN;
 CREATE EXTENSION IF NOT EXISTS pgtap WITH SCHEMA extensions;
 
-SELECT plan(92);
+SELECT plan(96);
 
 -- ---------------------------------------------------------------------------
 -- Fixtures (as postgres)
@@ -283,6 +283,16 @@ SELECT is((SELECT (report -> 'coverage' ->> 'spend_with_usage_data')::numeric FR
 SELECT is((SELECT (report -> 'unit_metric' ->> 'marginal_per_unit')::numeric FROM rep), 2.5000::numeric, 'marginal cost per unit');
 SELECT is((SELECT (report -> 'unit_metric' ->> 'fully_loaded_per_unit')::numeric FROM rep), 3.4750::numeric, 'fully loaded cost per unit');
 
+SELECT is((SELECT bool_and((c ->> 'pass')::boolean) FROM jsonb_array_elements(
+             public.pilot_conservation_check('org_a', '2026-10-01', '2026-10-31', (SELECT id FROM run)) -> 'checks') c),
+          true, 'conservation check passes for the October run');
+SELECT is((SELECT jsonb_array_length(public.pilot_conservation_check('org_a', '2026-10-01', '2026-10-31', (SELECT id FROM run)) -> 'checks')),
+          3, 'three invariants are checked');
+SELECT is((SELECT c ->> 'pass' FROM jsonb_array_elements(
+             public.pilot_conservation_check('org_a', '2026-10-01', '2026-11-30', (SELECT id FROM run)) -> 'checks') c
+           WHERE c ->> 'invariant' = 'run_covers_every_charge'),
+          'false', 'a run that misses charges in the period fails the coverage check');
+
 SELECT throws_ok($$SELECT public.build_pilot_report('org_a', '2026-10-01', '2026-11-30', (SELECT id FROM run))$$,
                  '22023', NULL, 'a report refuses a run that does not cover every charge in its period');
 
@@ -332,6 +342,8 @@ SELECT is(test_helpers.affected($$DELETE FROM public.invoice WHERE org_id = 'org
 SELECT throws_ok($$SELECT public.pilot_ingest('org_a', jsonb_build_object('manifest', test_helpers.manifest('seat_inventory_csv', 'b-into-a')))$$,
                  '42501', NULL, 'B cannot load files into org A');
 SELECT throws_ok($$SELECT public.verify_audit_chain('org_a')$$, '42501', NULL, 'B cannot read A''s audit chain');
+SELECT throws_ok($$SELECT public.pilot_conservation_check('org_a', '2026-10-01', '2026-10-31')$$, '42501', NULL,
+                 'B cannot run A''s conservation check');
 -- Composite keys: a row in org B cannot point at a row in org A even with a known id.
 RESET ROLE;
 SELECT set_config('test.a_party', (SELECT id::text FROM public.party WHERE org_id = 'org_a' AND name = 'Anthropic'), true);
