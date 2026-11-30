@@ -56,52 +56,5 @@ export class AIUsageNormalizer {
     return payloads.map((p) => this.normalize(p));
   }
 
-  /**
-   * Parses CSV string of external AI tool usage into normalized TelemetryRequest array.
-   */
-  static parseCSVImport(csvText: string, defaultDeveloper: string = 'aswini m (ammu2406sm@gmail.com)'): TelemetryRequest[] {
-    const lines = csvText.trim().split('\n');
-    if (lines.length < 2) return [];
-
-    const headers = lines[0].toLowerCase().split(',').map(h => h.trim());
-    const requests: TelemetryRequest[] = [];
-
-    for (let i = 1; i < lines.length; i++) {
-      const line = lines[i].trim();
-      if (!line) continue;
-      const values = line.split(',').map(v => v.trim().replace(/^"|"$/g, ''));
-
-      const getVal = (field: string) => {
-        const idx = headers.indexOf(field);
-        return idx !== -1 ? values[idx] : undefined;
-      };
-
-      const provider = getVal('provider') || 'openai';
-      const model = getVal('model') || 'gpt-4o';
-      const tokensIn = parseInt(getVal('tokens_in') || getVal('input_tokens') || '150', 10);
-      const tokensOut = parseInt(getVal('tokens_out') || getVal('output_tokens') || '100', 10);
-      const costStr = getVal('cost') || getVal('estimated_cost');
-      const cost = costStr ? parseFloat(costStr) : undefined;
-      const developer = getVal('developer') || getVal('customer') || getVal('user') || defaultDeveloper;
-      const team = getVal('team') || 'Engineering';
-      const tool = getVal('tool') || 'External AI Tool';
-      const workflow = getVal('workflow') || 'Batch Imported Task';
-
-      requests.push(this.normalize({
-        source: 'csv_import',
-        provider,
-        tool,
-        model,
-        team,
-        developer,
-        tokens_in: tokensIn,
-        tokens_out: tokensOut,
-        cost,
-        workflow,
-        timestamp: Date.now() - (i * 300000)
-      }));
-    }
-
-    return requests;
-  }
+  // File imports moved server-side: see supabase/functions/_shared/pilot (S3).
 }
