@@ -17,6 +17,9 @@ import { IntegrationsScreen } from './components/IntegrationsScreen';
 import { ConnectedModelsInventoryScreen } from './components/ConnectedModelsInventoryScreen';
 import { OrganizationManagementScreen } from './components/OrganizationManagementScreen';
 import { LoginScreen } from './components/LoginScreen';
+import { PilotImportScreen } from './components/PilotImportScreen';
+import { PilotReportScreen } from './components/PilotReportScreen';
+import { canAdminister } from './lib/security';
 
 import { useAppState } from './context/StateContext';
 import { supabase } from './lib/supabase';
@@ -120,7 +123,7 @@ function SetPasswordModal({ onClose }: { onClose: () => void }) {
 }
 
 function AppShell() {
-  const { loading, error, authSession, currentUserRole } = useAppState();
+  const { loading, error, authSession, currentUserRole, currentMemberRole } = useAppState();
   const [currentScreen, setScreen] = useState('overview');
   const [copilotOpen, setCopilotOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
@@ -207,6 +210,9 @@ function AppShell() {
     if (currentUserRole === 'Viewer' && (currentScreen === 'integrations' || currentScreen === 'users' || currentScreen === 'orgs')) {
       return <OverviewScreen setScreen={setScreen} />;
     }
+    if (currentScreen === 'pilot-import' && !canAdminister(currentMemberRole)) {
+      return <OverviewScreen setScreen={setScreen} />;
+    }
 
     switch (currentScreen) {
       case 'overview': return <OverviewScreen setScreen={setScreen} />;
@@ -216,6 +222,8 @@ function AppShell() {
       case 'models': return <ConnectedModelsInventoryScreen />;
       case 'tba': return <TokenBenefitScreen />;
       case 'reports': return <ReportsScreen />;
+      case 'pilot-import': return <PilotImportScreen />;
+      case 'pilot-report': return <PilotReportScreen />;
       case 'integrations': return <IntegrationsScreen />;
       case 'sandbox': return <ProxyPlaygroundScreen />;
       case 'users': return <UsersScreen />;

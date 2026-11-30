@@ -79,8 +79,18 @@ Deno.serve(async (req: Request) => {
     // Database messages here are written for the analyst (unbalanced invoice,
     // load invoices first, invoice already loaded); no stack traces.
     const status = error.code === '42501' ? 403 : ['23514', '23505', '23503', 'P0001', '22023'].includes(error.code ?? '') ? 422 : 500;
-    return json({ error: status === 500 ? 'Load failed' : error.message, warnings: batch.warnings }, status);
+    return json({ error: status === 500 ? 'Load failed' : error.message, file_name: file.name, row_count: batch.manifest.row_count, warnings: batch.warnings }, status);
   }
   const result = data as { status: string };
-  return json({ ...result, schema_version: batch.manifest.schema_version, warnings: batch.warnings }, result.status === 'rejected' ? 422 : 200);
+  return json(
+    {
+      ...result,
+      file_name: file.name,
+      schema_version: batch.manifest.schema_version,
+      row_count: batch.manifest.row_count,
+      errors: batch.errors,
+      warnings: batch.warnings,
+    },
+    result.status === 'rejected' ? 422 : 200,
+  );
 });

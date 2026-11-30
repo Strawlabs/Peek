@@ -1,5 +1,6 @@
 import React from 'react';
 import { useAppState } from '../context/StateContext';
+import { canAdminister } from '../lib/security';
 
 interface SidebarProps {
   currentScreen: string;
@@ -9,7 +10,7 @@ interface SidebarProps {
 }
 
 export const Sidebar: React.FC<SidebarProps> = ({ currentScreen, setScreen, mobileOpen, setMobileOpen }) => {
-  const { currentUserRole, currentOrganization } = useAppState();
+  const { currentUserRole, currentMemberRole, currentOrganization } = useAppState();
 
   const menuItems = [
     { id: 'overview', name: 'Executive Overview', icon: 'dashboard' },
@@ -24,6 +25,12 @@ export const Sidebar: React.FC<SidebarProps> = ({ currentScreen, setScreen, mobi
     if (currentUserRole === 'Viewer' && item.id === 'integrations') return false;
     return true;
   });
+
+  // S3 file-first pilot: uploads are owner/admin only; the report is for every member.
+  const pilotItems = [
+    { id: 'pilot-import', name: 'Pilot Import', icon: 'upload_file' },
+    { id: 'pilot-report', name: 'Pilot Report', icon: 'fact_check' },
+  ].filter(item => item.id !== 'pilot-import' || canAdminister(currentMemberRole));
 
   const adminItems = [
     { id: 'sandbox', name: 'Proxy Playground', icon: 'terminal', highlight: true },
@@ -80,6 +87,24 @@ export const Sidebar: React.FC<SidebarProps> = ({ currentScreen, setScreen, mobi
           </div>
 
           {menuItems.map((item) => (
+            <button
+              key={item.id}
+              onClick={() => navigate(item.id)}
+              className={`flex items-center gap-3 px-3 py-2.5 rounded-lg cursor-pointer transition-all active:scale-95 duration-100 text-left w-full ${
+                currentScreen === item.id
+                  ? 'bg-secondary-container text-on-secondary-container font-bold'
+                  : 'text-on-surface-variant hover:bg-surface-variant'
+              }`}
+            >
+              <span className="material-symbols-outlined flex-shrink-0">{item.icon}</span>
+              <span className="font-label-md text-label-md truncate">{item.name}</span>
+            </button>
+          ))}
+
+          <div className="h-px bg-outline-variant/30 my-3 mx-2" />
+          <span className="text-[10px] uppercase font-bold tracking-wider text-outline px-3 mb-1 block">Pilot</span>
+
+          {pilotItems.map((item) => (
             <button
               key={item.id}
               onClick={() => navigate(item.id)}
