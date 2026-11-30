@@ -1,0 +1,223 @@
+---
+title: Peek L6 signals and actions (budgets, anomalies, unit economics, AI ops) on top of L2 to L4
+---
+erDiagram
+    %% Shared building blocks
+    metric_def {
+        uuid id PK
+        text key UK "effective_cost | tokens_total | cache_hit_rate | cost_per_unit ..."
+        text grain "request | 1h | 1d | cycle"
+        text source_layer "L2 charge | L3 consumption | L4 assignment | business_fact"
+        text formula "versioned, deterministic"
+        text evidence_class "measured | estimated | allocated"
+        text version
+    }
+    scope {
+        uuid id PK
+        uuid org_id FK
+        text name
+        jsonb filter "typed filter over dimension_registry keys"
+        int registry_version
+    }
+    data_watermark {
+        uuid org_id PK
+        text source_adapter PK
+        text scope_key PK "optional narrower scope"
+        timestamptz complete_through
+        int data_revision
+        timestamptz updated_at
+    }
+    evaluation {
+        uuid id PK
+        text subject_type "budget | anomaly_rule | unit_metric | recommendation"
+        uuid subject_id
+        timestamptz as_of
+        timestamptz watermark
+        int data_revision
+        text calc_version
+        jsonb result "actual, expected, forecast, top movers"
+    }
+    feedback {
+        uuid id PK
+        text subject_type "anomaly_event | recommendation | budget_alert"
+        uuid subject_id
+        uuid user_id FK
+        text verdict "useful | false_positive | dismissed | accepted"
+        text note
+        timestamptz at
+    }
+
+    %% Budgets
+    budget {
+        uuid id PK
+        uuid org_id FK
+        uuid scope_id FK
+        uuid metric_def_id FK
+        text period "monthly | quarterly | rolling_n_days | billing_cycle"
+        numeric amount
+        text unit "currency or token or credit"
+        numeric[] thresholds "0.5, 0.8, 1.0"
+        text mode "monitor | mirror | enforce"
+        text mirror_source "provider spend limit ref"
+    }
+    budget_counter {
+        uuid budget_id PK, FK
+        date period_start PK
+        numeric consumed "atomic, hot path, Peek-routed traffic only"
+        timestamptz reconciled_at
+    }
+
+    %% Anomalies
+    anomaly_rule {
+        uuid id PK
+        uuid org_id FK
+        uuid scope_id FK
+        uuid metric_def_id FK
+        text detector "threshold | robust_z | seasonal_stl | rate_change | new_entity | forecast_breach"
+        jsonb params
+        numeric min_volume
+        interval cooldown
+        text severity
+    }
+    anomaly_event {
+        uuid id PK
+        uuid rule_id FK
+        timestamptz window_start
+        timestamptz window_end
+        numeric observed
+        numeric expected
+        numeric deviation
+        jsonb top_movers
+        int data_revision
+        text status "open | auto_closed_on_revision | acknowledged | resolved"
+    }
+
+    %% Unit economics
+    business_fact {
+        uuid org_id
+        text metric_key "tickets_resolved | revenue | prs_merged | outcomes_accepted"
+        map dims "customer_id, feature, team, workflow, work_item_id"
+        date period_start
+        text grain
+        numeric value
+        text unit
+        text source
+        text evidence_class
+        int revision
+    }
+    unit_metric_def {
+        uuid id PK
+        uuid org_id FK
+        uuid numerator_metric_id FK
+        text denominator_metric_key
+        uuid scope_id FK
+        text cost_view "marginal | fully_loaded"
+    }
+
+    %% AI ops
+    model_catalog {
+        uuid id PK
+        uuid publisher_party_id FK
+        text model UK
+        text[] channels "api | bedrock | vertex | azure | seat_tools"
+        int context_window
+        jsonb capabilities
+        date deprecation_date
+        jsonb reference_benchmarks "cited, not proof"
+    }
+    prompt_template {
+        uuid id PK
+        uuid org_id FK
+        text template_key
+        text version
+        text owner_agent_id
+        bool content_opt_in
+    }
+    prompt_sample {
+        uuid id PK
+        uuid org_id FK
+        uuid prompt_template_id FK
+        bytea ciphertext "tenant key, BYOK, redacted first"
+        timestamptz retain_until
+    }
+    quality_signal {
+        uuid org_id
+        text request_id
+        text work_item_id
+        text signal "eval_score | accepted | reopened | intervention | error"
+        numeric value
+        text rubric_version
+        timestamptz at
+    }
+    recommendation {
+        uuid id PK
+        uuid org_id FK
+        text type "cache | batch | tier | deprecate | retry | channel | rightsize | model_switch | prompt_trim"
+        uuid scope_id FK
+        uuid[] evidence_metric_ids
+        numeric est_saving "evidence_class estimated"
+        text est_method
+        text risk
+        text status "proposed | accepted | in_experiment | applied | rejected"
+        numeric realised_saving "measured vs baseline or holdout"
+    }
+    experiment {
+        uuid id PK
+        uuid recommendation_id FK
+        text design "split | canary | customer_run_plan"
+        jsonb guardrails "quality floor, latency SLO"
+        text decision_rule
+        text decision
+    }
+    experiment_variant {
+        uuid id PK
+        uuid experiment_id FK
+        text model
+        uuid prompt_template_id FK
+        numeric traffic_share
+    }
+
+    %% Existing layers referenced
+    cost_assignment_wide {
+        uuid org_id "L4 serving fact"
+    }
+    fact_request_event {
+        uuid org_id "L3, gains request hooks"
+        text request_id
+        text parent_request_id
+        text retry_of
+        text work_item_id
+        text customer_id
+        text feature
+        text prompt_template_id
+        text prefix_hash
+        map token_split
+        text finish_reason
+        int ttft_ms
+    }
+
+    %% Relationships
+    scope ||--o{ budget : "covers"
+    metric_def ||--o{ budget : "measures"
+    budget ||--o{ budget_counter : "enforced by"
+    scope ||--o{ anomaly_rule : "watches"
+    metric_def ||--o{ anomaly_rule : "on"
+    anomaly_rule ||--o{ anomaly_event : "raises"
+    metric_def ||--o{ unit_metric_def : "numerator"
+    scope ||--o{ unit_metric_def : "for"
+    business_fact }o--o{ unit_metric_def : "denominator"
+    scope ||--o{ recommendation : "targets"
+    recommendation ||--o| experiment : "tested by"
+    experiment ||--o{ experiment_variant : "has"
+    prompt_template ||--o{ experiment_variant : "versioned in"
+    prompt_template ||--o{ prompt_sample : "opt-in samples"
+    model_catalog ||--o{ experiment_variant : "model"
+    fact_request_event ||--o{ quality_signal : "judged by"
+    budget ||--o{ evaluation : "evaluated"
+    anomaly_rule ||--o{ evaluation : "evaluated"
+    recommendation ||--o{ evaluation : "savings measured"
+    anomaly_event ||--o{ feedback : "labelled"
+    recommendation ||--o{ feedback : "labelled"
+    cost_assignment_wide ||--o{ evaluation : "feeds"
+    fact_request_event ||--o{ evaluation : "feeds"
+    data_watermark ||--o{ evaluation : "gates"
