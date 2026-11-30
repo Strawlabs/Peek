@@ -3,7 +3,7 @@ import React, { createContext, useContext, useState, useEffect, useCallback } fr
 import type { User as SupabaseAuthUser } from '@supabase/supabase-js';
 import { supabase } from '../lib/supabase';
 import { generateDynamicRecommendations } from '../utils/aiRecommendationEngine';
-import { canAdminister, isMemberRole, memberRoleToUiRole, pickCurrentOrg, stripSecrets } from '../lib/security';
+import { isMemberRole, memberRoleToUiRole, pickCurrentOrg, stripSecrets } from '../lib/security';
 import type { MemberRole } from '../lib/security';
 
 // ─── Types ────────────────────────────────────────────────────────────────────
@@ -214,115 +214,6 @@ const sanitizeChannels = (list: ChannelConfig[]): ChannelConfig[] =>
 const sanitizeIntegrations = (list: EnterpriseIntegration[]): EnterpriseIntegration[] =>
   list.map(i => ({ ...i, config: stripSecrets(i.config) as Record<string, string> }));
 
-// ─── Seed data — only used when tables are empty (runs once per fresh DB) ─────
-
-const SEED_PROVIDERS: Provider[] = [
-  { id: 'openai',      name: 'OpenAI',           status: 'connected',    apiKey: 'sk-proj-••••••••••••••••', models: ['gpt-4o', 'gpt-3.5-turbo'] },
-  { id: 'anthropic',   name: 'Anthropic',         status: 'connected',    apiKey: 'sk-ant-••••••••••••••••',  models: ['claude-3-5-sonnet', 'claude-3-haiku'] },
-  { id: 'gemini',      name: 'Gemini',            status: 'connected',    apiKey: 'AIzaSy••••••••••••••••',   models: ['gemini-1.5-flash', 'gemini-1.5-pro'] },
-  { id: 'azure-openai',name: 'Azure OpenAI',      status: 'disconnected', apiKey: '',                         models: ['gpt-4-azure'] },
-  { id: 'aws-bedrock', name: 'AWS Bedrock',       status: 'disconnected', apiKey: '',                         models: ['claude-3-sonnet-bedrock'] },
-  { id: 'local',       name: 'Local Inference',   status: 'connected',    apiKey: 'local-key',                models: ['llama-3-local'] }
-];
-
-const SEED_POLICIES: Policy[] = [
-  { id: 'pol-pii',      name: 'PII Protection (Anti-leakage)',  description: 'Scan prompt text for SSN, credit cards, or emails. Flag and mask or block.', type: 'data_leakage',      active: true,  action: 'block' },
-  { id: 'pol-models',   name: 'Approved Model Guardrails',      description: 'Restrict production environments from using non-approved or premium cost models.', type: 'model_restriction', active: true,  action: 'flag'  },
-  { id: 'pol-residency',name: 'Data Residency Standard',        description: 'Ensure customer data does not leave US region.', type: 'residency', active: false, action: 'flag'  }
-];
-
-const SEED_BUDGETS = [
-  { team: 'Engineering',     limit_amount: 25000, spent: 0 },
-  { team: 'Customer Success', limit_amount: 15000, spent: 0 },
-  { team: 'Marketing',       limit_amount: 10000, spent: 0 },
-  { team: 'Product Design',  limit_amount: 8000,  spent: 0 },
-  { team: 'Research',        limit_amount: 5000,  spent: 0 }
-];
-
-const SEED_RECOMMENDATIONS: Recommendation[] = [
-  { id: 'rec-001', title: 'Transition Support Chatbot to Gemini 1.5 Flash', category: 'cost', suggestion: 'The Support Chatbot workflow is currently running on Claude 3.5 Sonnet. Over 90% of requests are basic classification tasks. Transitioning to Gemini 1.5 Flash will reduce cost by ~85%.', savings: 4500, confidence: 92, status: 'active', evidence: '90% of requests have < 3 sentences and output simple classification tags.' },
-  { id: 'rec-002', title: 'Configure rate-limiting on ContentGen-Agent keys', category: 'governance', suggestion: 'The Marketing ContentGen-Agent generated 42% cost growth this week due to an infinite-loop bug in review code.', savings: 1200, confidence: 98, status: 'active', evidence: 'Marketing team API key generated 150 requests/min between 2:00 AM and 4:00 AM on Sunday.' },
-  { id: 'rec-003', title: 'Enable Local Llama-3 for draft reviews', category: 'optimization', suggestion: 'Engineering CI/CD review workflows are using GPT-4o for draft-stage reviews. Moving draft reviews to a local Llama-3 server is free.', savings: 1800, confidence: 88, status: 'active', evidence: 'Draft review tasks do not require premium model capabilities.' }
-];
-
-const SEED_OUTCOMES = [
-  { id: 'w-cs',  workflow: 'Support Chatbot', department: 'Customer Success', metric_name: 'Zendesk Tickets Resolved',  volume: 15400, cost_per_outcome: 0.42, roi_score: 'High',   necessity: 'AI Essential'           },
-  { id: 'w-eng', workflow: 'CI/CD Review',    department: 'Engineering',      metric_name: 'PRs Reviewed',              volume: 8500,  cost_per_outcome: 0.15, roi_score: 'Medium', necessity: 'AI Recommended'         },
-  { id: 'w-mkt', workflow: 'Campaign Gen',    department: 'Marketing',        metric_name: 'Campaign Drafts Generated', volume: 1200,  cost_per_outcome: 0.35, roi_score: 'Low',    necessity: 'Rule-Based Preferred'   },
-  { id: 'w-res', workflow: 'Paper Analysis',  department: 'Research',         metric_name: 'Papers Processed',          volume: 450,   cost_per_outcome: 0.00, roi_score: 'High',   necessity: 'Hybrid'                 }
-];
-
-const SEED_USERS: User[] = [
-  { id: 'u1', name: 'Sarah Jenkins', email: 'sarah.jenkins@peek.ai', role: 'Super Admin',        status: 'Active' },
-  { id: 'u2', name: 'James Carter',  email: 'j.carter@peek.ai',      role: 'Governance Manager', status: 'Active' },
-  { id: 'u3', name: 'Elena Rostova', email: 'e.rostova@peek.ai',     role: 'Viewer',             status: 'Active' }
-];
-
-// ─── Telemetry seeder — generates demo requests using providers from DB ───────
-
-function generateSeedRequests(dbProviders: Provider[], orgId: string = 'org-default'): { requests: TelemetryRequest[]; budgetSpend: Record<string, number> } {
-  const days = 30;
-  const teams = ['Engineering', 'Customer Success', 'Marketing', 'Product Design', 'Research'];
-  const departments: Record<string, string> = {
-    'Engineering': 'R&D', 'Customer Success': 'Operations',
-    'Marketing': 'GTM', 'Product Design': 'R&D', 'Research': 'R&D'
-  };
-  const workflows: Record<string, string[]> = {
-    'Engineering': ['CI/CD Review', 'Code Autocomplete', 'Doc Synthesis'],
-    'Customer Success': ['Email Triage', 'Support Chatbot', 'FAQ Search'],
-    'Marketing': ['Campaign Gen', 'Copywriting Drafts', 'SEO Tagging'],
-    'Product Design': ['UI Layout Copy', 'Design Reviews'],
-    'Research': ['Paper Analysis', 'Literature Review']
-  };
-  const customers = ['Alphabet Corp', 'Stripe Inc', 'Vercel Group', 'None'];
-  const connectedProviders = dbProviders.filter(p => p.status === 'connected');
-  if (connectedProviders.length === 0) return { requests: [], budgetSpend: {} };
-
-  const newRequests: TelemetryRequest[] = [];
-  const budgetSpend: Record<string, number> = {};
-  const now = Date.now();
-  const msPerDay = 24 * 60 * 60 * 1000;
-  const totalRequests = days * 30;
-
-  for (let i = 0; i < totalRequests; i++) {
-    const timestamp = now - Math.random() * days * msPerDay;
-    const team = teams[Math.floor(Math.random() * teams.length)];
-    const department = departments[team];
-    const workflow = workflows[team][Math.floor(Math.random() * workflows[team].length)];
-    const prov = connectedProviders[Math.floor(Math.random() * connectedProviders.length)];
-    const model = prov.models[Math.floor(Math.random() * prov.models.length)];
-    const tokensIn = Math.floor(Math.random() * 5000) + 100;
-    const tokensOut = Math.floor(Math.random() * 2000) + 50;
-    const rates = PROVIDER_PRICING[prov.id]?.[model] || { input: 0, output: 0 };
-    const cost = parseFloat((((tokensIn * rates.input) + (tokensOut * rates.output)) / 1_000_000).toFixed(6));
-    let baseLatency = 0.5;
-    if (model.includes('flash') || model.includes('haiku') || model.includes('3.5-turbo') || model.includes('local')) baseLatency = 0.15;
-    else if (model.includes('pro') || model.includes('gpt-4o') || model.includes('sonnet')) baseLatency = 1.6;
-    const latency = parseFloat((baseLatency + Math.random() * 1.2).toFixed(2));
-    let status = 'Optimal';
-    const violatesPII = Math.random() < 0.02;
-    const violatesModel = model === 'gpt-4o' && team === 'Marketing' && Math.random() < 0.05;
-    if (violatesPII) status = 'PII Leak Flagged';
-    else if (violatesModel) status = 'Policy Flagged';
-    else if (cost > 0.05) status = 'High Cost';
-    const prompt = violatesPII
-      ? `Retrieve user email user_id_33@gmail.com and process credit card 4111-2222-3333-4444...`
-      : `Process workflow tasks for ${workflow}`;
-    newRequests.push({
-      id: 'req-' + Math.random().toString(36).substring(2, 11),
-      org_id: orgId,
-      provider: prov.id, model, tokens_in: tokensIn, tokens_out: tokensOut,
-      cost, latency, timestamp, team,
-      project: 'Project-' + ['Phoenix', 'Sentinel', 'Keystone', 'Nebula'][Math.floor(Math.random() * 4)],
-      department, workflow, customer: customers[Math.floor(Math.random() * customers.length)],
-      prompt, response: `Simulated response from ${model}. Processed ${tokensIn + tokensOut} tokens in ${latency}s.`, status
-    } as TelemetryRequest);
-    budgetSpend[team] = (budgetSpend[team] || 0) + cost;
-  }
-  newRequests.sort((a, b) => a.timestamp - b.timestamp);
-  return { requests: newRequests, budgetSpend };
-}
-
 // ─── Helper: map provider row from DB ────────────────────────────────────────
 
 function mapProvider(p: Record<string, unknown>): Provider {
@@ -396,7 +287,6 @@ interface StateContextType {
     team: string, environment: string, workflow: string, customer: string
   ) => Promise<{ success: boolean; trace: string[]; cost: number; tokens: number; latency: number }>;
   runRecommendationScan: () => void;
-  resetSystemState: () => Promise<void>;
   authSession: SupabaseAuthUser | null;
   signOut: () => Promise<void>;
   updatePassword: (password: string) => Promise<{ success: boolean; error: string | null }>;
@@ -662,7 +552,7 @@ export const StateProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     }
   };
 
-  // ─── 1. Initial load from Supabase + seed empty tables ─────────────────────
+  // ─── 1. Initial load from Supabase (no demo seeding: empty tables stay empty) ─
 
   useEffect(() => {
     const loadState = async () => {
@@ -713,71 +603,21 @@ export const StateProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           return rows.filter(row => row.org_id === currentOrgId);
         };
 
-        // ── Seed providers if empty ──────────────────────────────────────────
-        const canSeed = canAdminister(currentMemberRole);
-        let liveProviders: Provider[] = forCurrentOrg(pData).map(p => mapProvider(p as Record<string, unknown>));
-        if (liveProviders.length === 0 && canSeed) {
-          const { data: seeded, error: seedPErr } = await supabase
-            .from('providers')
-            .insert(SEED_PROVIDERS.map(p => ({ id: p.id, org_id: currentOrgId, name: p.name, status: p.status, api_key: null, models: p.models })))
-            .select();
-          if (seedPErr) console.warn('Provider seed error:', seedPErr.message);
-          liveProviders = (seeded || SEED_PROVIDERS).map(p => mapProvider(p as Record<string, unknown>));
-        }
+        const liveProviders: Provider[] = forCurrentOrg(pData).map(p => mapProvider(p as Record<string, unknown>));
         setProviders(liveProviders);
 
-        // ── Seed policies if empty ───────────────────────────────────────────
-        let livePolicies: Policy[] = forCurrentOrg(polData) as Policy[];
-        if (livePolicies.length === 0 && canSeed) {
-          const { data: seededPol, error: seedPolErr } = await supabase
-            .from('policies').insert(SEED_POLICIES.map(p => ({ ...p, org_id: currentOrgId }))).select();
-          if (seedPolErr) console.warn('Policy seed error:', seedPolErr.message);
-          livePolicies = (seededPol || SEED_POLICIES) as Policy[];
-        }
+        const livePolicies: Policy[] = forCurrentOrg(polData) as Policy[];
         setPolicies(livePolicies);
 
-        // ── Seed budgets if empty ────────────────────────────────────────────
-        let liveBudgets: Record<string, Budget> = {};
-        let budgetRows = forCurrentOrg(bData);
-        if (budgetRows.length === 0 && canSeed) {
-          const { data: seededB, error: seedBErr } = await supabase
-            .from('budgets').insert(SEED_BUDGETS.map(b => ({ ...b, org_id: currentOrgId }))).select();
-          if (seedBErr) console.warn('Budget seed error:', seedBErr.message);
-          budgetRows = seededB || SEED_BUDGETS;
-        }
-        budgetRows.forEach((b: Record<string, unknown>) => {
+        const liveBudgets: Record<string, Budget> = {};
+        forCurrentOrg(bData).forEach((b: Record<string, unknown>) => {
           liveBudgets[b.team as string] = { limit: Number(b.limit_amount), spent: Number(b.spent) };
         });
         setBudgets(liveBudgets);
 
-        // ── Seed recommendations if empty ────────────────────────────────────
-        let liveRecs: Recommendation[] = forCurrentOrg(recData) as Recommendation[];
-        if (liveRecs.length === 0 && canSeed) {
-          const { data: seededRec, error: seedRecErr } = await supabase
-            .from('recommendations').insert(SEED_RECOMMENDATIONS.map(r => ({ ...r, org_id: currentOrgId }))).select();
-          if (seedRecErr) console.warn('Recommendations seed error:', seedRecErr.message);
-          liveRecs = (seededRec || SEED_RECOMMENDATIONS) as Recommendation[];
-        }
-
-        // ── Seed outcomes if empty ───────────────────────────────────────────
-        let liveOutcomes: Outcome[] = forCurrentOrg(oData).map(o => mapOutcome(o as Record<string, unknown>));
-        if (liveOutcomes.length === 0 && canSeed) {
-          const { data: seededO, error: seedOErr } = await supabase
-            .from('outcomes').insert(SEED_OUTCOMES.map(o => ({ ...o, org_id: currentOrgId }))).select();
-          if (seedOErr) console.warn('Outcomes seed error:', seedOErr.message);
-          liveOutcomes = (seededO || SEED_OUTCOMES).map(o => mapOutcome(o as Record<string, unknown>));
-        }
-        setOutcomes(liveOutcomes);
-
-        // ── Seed users if empty ──────────────────────────────────────────────
-        let liveUsers: User[] = forCurrentOrg(uData) as User[];
-        if (liveUsers.length === 0 && canSeed) {
-          const { data: seededU, error: seedUErr } = await supabase
-            .from('users').insert(SEED_USERS.map(u => ({ ...u, org_id: currentOrgId }))).select();
-          if (seedUErr) console.warn('Users seed error:', seedUErr.message);
-          liveUsers = (seededU || SEED_USERS) as User[];
-        }
-        setUsers(liveUsers);
+        const liveRecs: Recommendation[] = forCurrentOrg(recData) as Recommendation[];
+        setOutcomes(forCurrentOrg(oData).map(o => mapOutcome(o as Record<string, unknown>)));
+        setUsers(forCurrentOrg(uData) as User[]);
 
         // ── Load & Merge Virtual API Keys from Supabase + LocalStorage ────
         const dbKeys: VirtualKey[] = forCurrentOrg(kData) as VirtualKey[];
@@ -786,28 +626,7 @@ export const StateProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         );
         setApiKeys(sortedKeys);
 
-        // ── Load & Merge telemetry requests from Supabase + LocalStorage ─────
-        const dbReqs: TelemetryRequest[] = forCurrentOrg(rData) as TelemetryRequest[];
-        let liveRequests = [...dbReqs].sort((a, b) => a.timestamp - b.timestamp);
-
-        if (liveRequests.length === 0 && canSeed && liveProviders.some(p => p.status === 'connected')) {
-          console.log('[Peek] Seeding historical telemetry requests into Supabase & LocalStorage...');
-          const { requests: seedReqs, budgetSpend } = generateSeedRequests(liveProviders, currentOrgId);
-          const batchSize = 300;
-          for (let i = 0; i < seedReqs.length; i += batchSize) {
-            const { error: insErr } = await supabase.from('requests').insert(seedReqs.slice(i, i + batchSize));
-            if (insErr) console.warn('Request batch seed error:', insErr.message);
-          }
-          // Update budget spend totals
-          for (const team in budgetSpend) {
-            const newSpent = (liveBudgets[team]?.spent || 0) + budgetSpend[team];
-            await supabase.from('budgets').update({ spent: newSpent }).eq('org_id', currentOrgId).eq('team', team);
-            liveBudgets = { ...liveBudgets, [team]: { ...liveBudgets[team], spent: newSpent } };
-          }
-          setBudgets({ ...liveBudgets });
-          liveRequests = seedReqs;
-        }
-
+        const liveRequests = (forCurrentOrg(rData) as TelemetryRequest[]).sort((a, b) => a.timestamp - b.timestamp);
         setRequests(liveRequests);
 
         // ── Dynamically generate AI recommendations based on live telemetry ──
@@ -1341,40 +1160,6 @@ export const StateProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     return { success: !blockRequest, trace, cost: calculatedCost, tokens: tokensIn + tokensOut, latency: finalLatency };
   };
 
-  // ─── Reset — wipe requests, re-seed from scratch ────────────────────────────
-
-  const resetSystemState = async () => {
-    try {
-      setLoading(true);
-      // Delete all requests
-      await supabase.from('requests').delete().eq('org_id', currentOrgId);
-      // Reset budget spend
-      for (const team in budgets) {
-        await supabase.from('budgets').update({ spent: 0 }).eq('org_id', currentOrgId).eq('team', team);
-      }
-      // Reset recommendations to active
-      await supabase.from('recommendations').update({ status: 'active' }).eq('org_id', currentOrgId);
-      // Re-seed telemetry from live providers
-      const { requests: seedReqs, budgetSpend } = generateSeedRequests(providers, currentOrgId);
-      const batchSize = 300;
-      for (let i = 0; i < seedReqs.length; i += batchSize) {
-        await supabase.from('requests').insert(seedReqs.slice(i, i + batchSize));
-      }
-      const freshBudgets = { ...budgets };
-      for (const team in budgetSpend) {
-        await supabase.from('budgets').update({ spent: budgetSpend[team] }).eq('org_id', currentOrgId).eq('team', team);
-        if (freshBudgets[team]) freshBudgets[team] = { ...freshBudgets[team], spent: budgetSpend[team] };
-      }
-      setRequests(seedReqs);
-      const freshRecs = generateDynamicRecommendations(seedReqs, policies, freshBudgets, providers, []);
-      setRecommendations(freshRecs);
-    } catch (err) {
-      console.error('resetSystemState error:', err);
-    } finally {
-      setLoading(false);
-    }
-  };
-
   // ─── Provider Connection & Model Discovery ─────────────────────────────────
 
   const connectProviderWithCredentials = async (
@@ -1469,7 +1254,7 @@ export const StateProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       inviteUser, refreshUsers, deleteUser, updateUserRole, activateUser,
       generateVirtualKey, revokeVirtualKey,
       sendTestNotification, updateChannelConfig, updateEnterpriseIntegration,
-      routeGatewayRequest, runRecommendationScan, resetSystemState,
+      routeGatewayRequest, runRecommendationScan,
       authSession, signOut, updatePassword
     }}>
       {children}
