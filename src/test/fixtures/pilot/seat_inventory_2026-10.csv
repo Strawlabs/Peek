@@ -1,0 +1,10 @@
+email,name,team,cost_centre,vendor,tool,plan,seat_type,assigned_on,removed_on
+alice@acme.test,Alice Example,Engineering,CC-100,Anthropic,Claude Team,Team Standard,standard,2026-09-01,
+bob@acme.test,Bob Example,Engineering,CC-100,Anthropic,Claude Team,Team Standard,standard,2026-09-01,
+carol@acme.test,Carol Example,Data,CC-200,Anthropic,Claude Team,Team Standard,standard,2026-09-01,
+dave@acme.test,Dave Example,Data,CC-200,Anthropic,Claude Team,Team Standard,standard,2026-09-01,
+erin@acme.test,Erin Example,Sales,CC-300,Anthropic,Claude Team,Team Standard,standard,2026-09-01,2026-10-20
+alice@acme.test,Alice Example,Engineering,CC-100,OpenAI,ChatGPT,Business,standard,2026-09-01,
+carol@acme.test,Carol Example,Data,CC-200,OpenAI,ChatGPT,Business,standard,2026-09-01,
+frank@acme.test,Frank Example,Sales,CC-300,OpenAI,ChatGPT,Business,standard,2026-09-01,
+gina@acme.test,Gina Example,Sales,CC-300,OpenAI,ChatGPT,Business,standard,2026-09-01,

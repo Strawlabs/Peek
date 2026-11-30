@@ -1,6 +1,8 @@
 /// <reference types="vitest/globals" />
 import '@testing-library/jest-dom/vitest';
 
+// Browser mocks only apply under jsdom; server-side tests opt into the node environment.
+if (typeof window !== 'undefined') {
 // ─── Mock localStorage ──────────────────────────────────────────────────────
 const localStorageMock = (() => {
   let store: Record<string, string> = {};
@@ -29,3 +31,4 @@ Object.defineProperty(window, 'matchMedia', {
     dispatchEvent: vi.fn(),
   })),
 });
+}

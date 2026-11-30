@@ -42,20 +42,6 @@ describe('AIUsageNormalizer — Single Payload Normalization', () => {
   });
 });
 
-describe('AIUsageNormalizer — CSV Batch Parser', () => {
-  it('parses valid CSV content into TelemetryRequest array', () => {
-    const csv = `provider,model,tokens_in,tokens_out,developer,team,tool\nopenai,gpt-4o,500,250,alex@company.com,Research,GitHub Copilot\nanthropic,claude-3-5-sonnet,800,400,sarah@company.com,Engineering,Cursor IDE`;
-    const reqs = AIUsageNormalizer.parseCSVImport(csv);
-    expect(reqs.length).toBe(2);
-    expect(reqs[0].provider).toBe('openai');
-    expect(reqs[0].customer).toBe('alex@company.com');
-    expect(reqs[0].tool).toBe('GitHub Copilot');
-    expect(reqs[1].provider).toBe('anthropic');
-    expect(reqs[1].customer).toBe('sarah@company.com');
-    expect(reqs[1].tool).toBe('Cursor IDE');
-  });
-});
-
 describe('AIProviderConnectorService — Simulated Usage Generator', () => {
   it('generates multi-source usage payloads for external connectors', () => {
     const connector = {

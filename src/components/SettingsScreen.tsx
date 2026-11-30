@@ -2,7 +2,7 @@ import React from 'react';
 import { useAppState } from '../context/StateContext';
 
 export const SettingsScreen: React.FC = () => {
-  const { providers, toggleProvider, resetSystemState } = useAppState();
+  const { providers, toggleProvider } = useAppState();
 
   return (
     <div className="space-y-6">
@@ -55,22 +55,6 @@ export const SettingsScreen: React.FC = () => {
             </div>
           </div>
 
-          <div className="glass-card rounded-xl p-6 space-y-3 border border-rose-800/20">
-            <h3 className="font-headline-sm text-headline-sm text-rose-400">Danger Zone</h3>
-            <p className="text-body-sm text-on-surface-variant">
-              Reset all telemetry data and regenerate fresh 30-day simulation data. Policies and user settings are preserved.
-            </p>
-            <button
-              onClick={() => {
-                if (window.confirm('Reset all telemetry and regenerate simulation data?')) {
-                  resetSystemState();
-                }
-              }}
-              className="px-4 py-2 border border-rose-800 text-rose-400 rounded-lg font-label-md hover:bg-rose-950/30 transition-all"
-            >
-              Reset Simulation Data
-            </button>
-          </div>
         </div>
       </div>
     </div>
