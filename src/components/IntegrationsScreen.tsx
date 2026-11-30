@@ -534,7 +534,7 @@ export const IntegrationsScreen: React.FC = () => {
           <div className="flex justify-between items-center bg-surface-container/60 p-4 rounded-xl border border-outline-variant/30">
             <div>
               <h3 className="font-headline-sm text-headline-sm font-bold text-on-surface">Secure Provider Credentials</h3>
-              <p className="text-xs text-on-surface-variant mt-0.5">Encrypted API credentials & auto-discovered model endpoints.</p>
+              <p className="text-xs text-on-surface-variant mt-0.5">Connected providers & auto-discovered model endpoints. Provider keys are not stored yet.</p>
             </div>
             <button
               onClick={() => setShowWizard(true)}

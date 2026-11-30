@@ -67,7 +67,7 @@ export const GovernanceCenterScreen: React.FC = () => {
     // 2. Search Query
     if (searchQuery.trim() !== '') {
       const query = searchQuery.toLowerCase();
-      const matchText = `${req.team} ${req.customer} ${req.project} ${req.workflow} ${req.prompt} ${req.response} ${req.status} ${req.model} ${req.provider}`.toLowerCase();
+      const matchText = `${req.team} ${req.customer} ${req.project} ${req.workflow} ${req.prompt ?? ''} ${req.response ?? ''} ${req.status} ${req.model} ${req.provider}`.toLowerCase();
       if (!matchText.includes(query)) return false;
     }
 
@@ -384,7 +384,7 @@ export const GovernanceCenterScreen: React.FC = () => {
                                         Prompt Payload
                                       </h5>
                                       <div className="p-3 bg-surface-container rounded-lg text-xs font-mono max-h-40 overflow-y-auto border border-outline-variant/20 whitespace-pre-wrap leading-relaxed text-on-surface">
-                                        {req.prompt}
+                                        {req.prompt ?? 'Not stored (Peek does not keep prompt or response text).'}
                                       </div>
                                     </div>
                                     <div>
@@ -395,7 +395,7 @@ export const GovernanceCenterScreen: React.FC = () => {
                                       <div className={`p-3 bg-surface-container rounded-lg text-xs font-mono max-h-40 overflow-y-auto border border-outline-variant/20 whitespace-pre-wrap leading-relaxed ${
                                         isBlocked ? 'text-rose-400' : 'text-on-surface'
                                       }`}>
-                                        {req.response}
+                                        {req.response ?? 'Not stored (Peek does not keep prompt or response text).'}
                                       </div>
                                     </div>
                                   </div>

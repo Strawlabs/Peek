@@ -58,31 +58,31 @@ Deno.serve(async (req: Request) => {
       { auth: { autoRefreshToken: false, persistSession: false } }
     );
 
-    // 1. Authenticate Virtual API Key or fallback to public demo key
-    let team = req.headers.get('X-Peek-Team') || 'Engineering';
-    let orgId = 'org-default';
+    // 1. Authenticate the Peek virtual key. There is no anonymous or default
+    //    tenant: a missing, malformed, unknown or revoked key is rejected.
+    const unauthorized = () => new Response(
+      JSON.stringify({ error: { message: 'Invalid or revoked Peek virtual API key.', type: 'peek_authentication_error', code: 401 } }),
+      { status: 401, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+    );
 
-    if (virtualKey && virtualKey.startsWith('pk_live_')) {
-      const prefix = virtualKey.substring(0, 11);
-      const keyHash = await sha256Hex(virtualKey);
-      const { data: keyRow } = await supabaseAdmin
-        .from('api_keys')
-        .select('*')
-        .eq('key_prefix', prefix)
-        .eq('key_hash', keyHash)
-        .eq('active', true)
-        .maybeSingle();
-
-      if (keyRow) {
-        team = keyRow.team;
-        orgId = keyRow.org_id;
-      } else {
-        return new Response(
-          JSON.stringify({ error: { message: 'Invalid or revoked Peek virtual API key.', type: 'peek_authentication_error', code: 401 } }),
-          { status: 401, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
-        );
-      }
+    if (!/^pk_live_[0-9a-f]{48}$/.test(virtualKey)) {
+      return unauthorized();
     }
+
+    const keyHash = await sha256Hex(virtualKey);
+    const { data: keyRow } = await supabaseAdmin
+      .from('api_keys')
+      .select('org_id, team')
+      .eq('key_hash', keyHash)
+      .eq('active', true)
+      .maybeSingle();
+
+    if (!keyRow) {
+      return unauthorized();
+    }
+
+    const team: string = keyRow.team;
+    const orgId: string = keyRow.org_id;
 
     const workflow = req.headers.get('X-Peek-Workflow') || 'API Gateway Proxy';
     const customer = req.headers.get('X-Peek-Customer') || 'Enterprise App';
@@ -160,7 +160,8 @@ Deno.serve(async (req: Request) => {
         department: 'Operations',
         workflow,
         customer,
-        prompt: promptText,
+        // Prompt and response text are not stored (see S1, finding F10).
+        prompt: null,
         response: `ERROR 403: ${blockReason}`,
         status
       });
@@ -222,17 +223,14 @@ Deno.serve(async (req: Request) => {
       cost = 0.0025;
     }
 
-    // Update Team Budget Spend in Supabase
-    const { data: budgetRow } = await supabaseAdmin
-      .from('budgets')
-      .select('spent')
-      .eq('team', team)
-      .eq('org_id', orgId)
-      .maybeSingle();
-
-    if (budgetRow) {
-      const newSpent = Number(budgetRow.spent) + cost;
-      await supabaseAdmin.from('budgets').update({ spent: newSpent }).eq('team', team).eq('org_id', orgId);
+    // Update team budget spend atomically (no read-modify-write race)
+    const { error: budgetErr } = await supabaseAdmin.rpc('increment_budget_spent', {
+      p_org_id: orgId,
+      p_team: team,
+      p_amount: cost,
+    });
+    if (budgetErr) {
+      console.warn('[v1-chat-completions] budget update failed:', budgetErr.message);
     }
 
     // Insert Telemetry Log to Supabase
@@ -252,8 +250,9 @@ Deno.serve(async (req: Request) => {
       department: team === 'Engineering' || team === 'Research' ? 'R&D' : 'Operations',
       workflow,
       customer,
-      prompt: promptText,
-      response: responseText,
+      // Prompt and response text are not stored (see S1, finding F10).
+      prompt: null,
+      response: null,
       status
     });
 

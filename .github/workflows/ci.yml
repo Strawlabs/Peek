@@ -72,7 +72,8 @@ jobs:
       - name: Setup Supabase CLI
         uses: supabase/setup-cli@v1
         with:
-          version: latest
+          # Pinned: resolving 'latest' calls the GitHub API and can hit its rate limit.
+          version: 2.113.0
 
       - name: Validate supabase/config.toml
         run: |
@@ -113,7 +114,30 @@ jobs:
           echo "✅ All Edge Functions have entry points"
 
   # ──────────────────────────────────────────────────────────────
-  # Job 3: Security Audit (No Hardcoded Secrets)
+  # Job 3: Apply all migrations to a real Postgres and run pgTAP
+  #        (tenant isolation / RLS tests in supabase/tests/database)
+  # ──────────────────────────────────────────────────────────────
+  supabase-db-tests:
+    name: Supabase — Migrations & RLS Tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Supabase CLI
+        uses: supabase/setup-cli@v1
+        with:
+          # Pinned: resolving 'latest' calls the GitHub API and can hit its rate limit.
+          version: 2.113.0
+
+      - name: Start database and apply migrations
+        run: supabase db start
+
+      - name: Run database tests
+        run: supabase test db
+
+  # ──────────────────────────────────────────────────────────────
+  # Job 4: Security Audit (No Hardcoded Secrets)
   # ──────────────────────────────────────────────────────────────
   security:
     name: Security — Secret Leak Scan
@@ -133,6 +157,10 @@ jobs:
           fi
           if grep -rn "eyJhbG" src/ --include="*.ts" --include="*.tsx" | grep -v "import.meta.env" | grep -v "placeholder" | grep -v "\.test\." | grep -v "setup\.ts"; then
             VIOLATIONS="$VIOLATIONS\n  Found hardcoded JWT/anon key in src/"
+          fi
+          # Provider secrets (OpenAI, Anthropic, Cursor) and Peek virtual keys
+          if grep -rnE "sk-(proj|admin|ant-(api|admin)[0-9]*)-[A-Za-z0-9_-]{20,}|crsr_[A-Za-z0-9]{32,}|pk_live_[0-9a-f]{48}" src/ supabase/ --include="*.ts" --include="*.tsx" --include="*.sql"; then
+            VIOLATIONS="$VIOLATIONS\n  Found what looks like a real provider or Peek key"
           fi
           if [ -n "$VIOLATIONS" ]; then
             echo "❌ Secret leak detected:$VIOLATIONS"

@@ -3,6 +3,8 @@ import React, { createContext, useContext, useState, useEffect, useCallback } fr
 import type { User as SupabaseAuthUser } from '@supabase/supabase-js';
 import { supabase } from '../lib/supabase';
 import { generateDynamicRecommendations } from '../utils/aiRecommendationEngine';
+import { canAdminister, isMemberRole, memberRoleToUiRole, pickCurrentOrg, stripSecrets } from '../lib/security';
+import type { MemberRole } from '../lib/security';
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -39,8 +41,8 @@ export interface TelemetryRequest {
   department: string;
   workflow: string;
   customer: string;
-  prompt: string;
-  response: string;
+  prompt: string | null;
+  response: string | null;
   status: string;
   activity_type?: string;
   tool?: string;
@@ -176,41 +178,41 @@ export const PROVIDER_PRICING: Record<string, Record<string, { input: number; ou
   }
 };
 
-const getStoredRequests = (): TelemetryRequest[] => {
+// Telemetry and virtual keys are no longer cached in localStorage: the cache
+// mixed tenants on a shared browser and kept key material client-side (S1).
+const LEGACY_LOCAL_KEYS = ['peek_telemetry_requests', 'peek_virtual_api_keys', 'peek_organizations'];
+const clearLegacyLocalState = () => {
   try {
-    const raw = localStorage.getItem('peek_telemetry_requests');
-    return raw ? JSON.parse(raw) : [];
-  } catch (e) {
-    console.warn('Failed to parse peek_telemetry_requests from localStorage:', e);
-    return [];
+    LEGACY_LOCAL_KEYS.forEach(k => localStorage.removeItem(k));
+  } catch {
+    // storage unavailable (private mode); nothing to clear
   }
 };
 
-const saveStoredRequests = (reqs: TelemetryRequest[]) => {
+// Cosmetic org settings that are not stored in the database yet.
+type OrgPrefs = Pick<Organization, 'subscriptionPlan' | 'logo' | 'region'>;
+const readOrgPrefs = (): Record<string, Partial<OrgPrefs>> => {
   try {
-    localStorage.setItem('peek_telemetry_requests', JSON.stringify(reqs));
-  } catch (e) {
-    console.warn('Failed to save peek_telemetry_requests to localStorage:', e);
+    return JSON.parse(localStorage.getItem('peek_org_prefs') || '{}');
+  } catch {
+    return {};
+  }
+};
+const writeOrgPref = (orgId: string, prefs: Partial<OrgPrefs>) => {
+  try {
+    const all = readOrgPrefs();
+    all[orgId] = { ...all[orgId], ...prefs };
+    localStorage.setItem('peek_org_prefs', JSON.stringify(all));
+  } catch {
+    // ignore storage failures; prefs are cosmetic
   }
 };
 
-const getStoredVirtualKeys = (): VirtualKey[] => {
-  try {
-    const raw = localStorage.getItem('peek_virtual_api_keys');
-    return raw ? JSON.parse(raw) : [];
-  } catch (e) {
-    console.warn('Failed to parse peek_virtual_api_keys from localStorage:', e);
-    return [];
-  }
-};
-
-const saveStoredVirtualKeys = (keys: VirtualKey[]) => {
-  try {
-    localStorage.setItem('peek_virtual_api_keys', JSON.stringify(keys));
-  } catch (e) {
-    console.warn('Failed to save peek_virtual_api_keys to localStorage:', e);
-  }
-};
+// Credentials are never written to browser storage (S1, finding F8).
+const sanitizeChannels = (list: ChannelConfig[]): ChannelConfig[] =>
+  list.map(c => ({ ...c, webhookUrl: '' }));
+const sanitizeIntegrations = (list: EnterpriseIntegration[]): EnterpriseIntegration[] =>
+  list.map(i => ({ ...i, config: stripSecrets(i.config) as Record<string, string> }));
 
 // ─── Seed data — only used when tables are empty (runs once per fresh DB) ─────
 
@@ -371,6 +373,7 @@ interface StateContextType {
   loading: boolean;
   error: string | null;
   currentUserRole: 'Super Admin' | 'Governance Manager' | 'Viewer';
+  currentMemberRole: MemberRole | null;
   apiKeys: VirtualKey[];
   generateVirtualKey: (team: string, name: string) => Promise<{ success: boolean; rawKey?: string; error?: string }>;
   revokeVirtualKey: (id: string) => Promise<void>;
@@ -381,6 +384,7 @@ interface StateContextType {
   dismissRecommendation: (id: string) => Promise<void>;
   toggleProvider: (id: string, apiKey?: string) => Promise<void>;
   inviteUser: (name: string, email: string, role: string) => Promise<void>;
+  refreshUsers: () => Promise<void>;
   deleteUser: (id: string) => Promise<{ success: boolean; error?: string }>;
   updateUserRole: (id: string, role: string) => Promise<void>;
   activateUser: (id: string) => Promise<void>;
@@ -400,11 +404,7 @@ interface StateContextType {
 
 const StateContext = createContext<StateContextType | undefined>(undefined);
 
-const SEED_ORGANIZATIONS: Organization[] = [
-  { id: 'org-default', name: 'Acme Enterprise Corp', subscriptionPlan: 'Enterprise', region: 'US-East (Virginia)' },
-  { id: 'org-apex', name: 'Apex Global Technologies', subscriptionPlan: 'Pro', region: 'EU-West (Frankfurt)' },
-  { id: 'org-cyber', name: 'Cyberdyne AI Labs', subscriptionPlan: 'Starter', region: 'US-West (Oregon)' },
-];
+const NO_ORGANIZATION: Organization = { id: '', name: 'No organization', subscriptionPlan: 'Starter' };
 
 export const DISCOVERABLE_MODELS: Record<string, ConnectedModel[]> = {
   openai: [
@@ -437,55 +437,108 @@ export const DISCOVERABLE_MODELS: Record<string, ConnectedModel[]> = {
 // ─── Provider ─────────────────────────────────────────────────────────────────
 
 export const StateProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const [organizations, setOrganizations] = useState<Organization[]>(() => {
-    if (typeof window !== 'undefined') {
-      const saved = localStorage.getItem('peek_organizations');
-      if (saved) {
-        try { return JSON.parse(saved); } catch (e) { console.error('Failed to parse organizations', e); }
+  // Organizations and roles come only from org_members (S1). localStorage just
+  // remembers which org was last selected, and only if the user belongs to it.
+  const [authSession, setAuthSession] = useState<SupabaseAuthUser | null>(null);
+  const [organizations, setOrganizations] = useState<Organization[]>([]);
+  const [memberRoles, setMemberRoles] = useState<Record<string, MemberRole>>({});
+  const [currentOrgId, setCurrentOrgId] = useState<string>('');
+
+  const currentOrganization = organizations.find(o => o.id === currentOrgId) || organizations[0] || NO_ORGANIZATION;
+  const currentMemberRole: MemberRole | null = memberRoles[currentOrgId] ?? null;
+  const isCurrentOrgMember = currentMemberRole !== null;
+
+  const rememberOrg = (orgId: string) => {
+    setCurrentOrgId(orgId);
+    try {
+      localStorage.setItem('peek_current_org_id', orgId);
+    } catch {
+      // ignore storage failures
+    }
+  };
+
+  const loadMemberships = useCallback(async (authUser: SupabaseAuthUser, preferOrgId?: string) => {
+    const query = () => supabase
+      .from('org_members')
+      .select('org_id, role, organizations ( id, name, created_at )')
+      .eq('user_id', authUser.id);
+
+    // Activates any pending invited profile rows for this user.
+    const { error: claimErr } = await supabase.rpc('claim_my_profile');
+    if (claimErr) console.warn('[Peek] claim_my_profile failed:', claimErr.message);
+
+    let { data, error: memberErr } = await query();
+
+    // First sign-in with no membership: create a personal workspace owned by this user.
+    if (!memberErr && (data?.length ?? 0) === 0) {
+      const display = (authUser.user_metadata?.name as string | undefined)?.trim() || authUser.email?.split('@')[0] || 'My';
+      const { error: createErr } = await supabase.rpc('create_organization', { p_name: `${display}'s workspace` });
+      if (createErr) {
+        console.warn('[Peek] create_organization failed:', createErr.message);
+      } else {
+        ({ data, error: memberErr } = await query());
       }
     }
-    return SEED_ORGANIZATIONS;
-  });
 
-  const [currentOrgId, setCurrentOrgId] = useState<string>(() => {
-    if (typeof window !== 'undefined') {
-      return localStorage.getItem('peek_current_org_id') || 'org-default';
+    if (memberErr) {
+      console.warn('[Peek] Failed to load memberships:', memberErr.message);
+      return;
     }
-    return 'org-default';
-  });
 
-  const currentOrganization = organizations.find(o => o.id === currentOrgId) || organizations[0] || SEED_ORGANIZATIONS[0];
+    const prefs = readOrgPrefs();
+    const rows = (data ?? []) as Array<{ org_id: string; role: string; organizations: unknown }>;
+    const orgs: Organization[] = rows.map(r => {
+      const raw = Array.isArray(r.organizations) ? r.organizations[0] : r.organizations;
+      const org = (raw ?? {}) as { name?: string; created_at?: string };
+      return {
+        id: r.org_id,
+        name: org.name ?? r.org_id,
+        created_at: org.created_at,
+        subscriptionPlan: prefs[r.org_id]?.subscriptionPlan ?? 'Starter',
+        logo: prefs[r.org_id]?.logo,
+        region: prefs[r.org_id]?.region,
+      };
+    });
+    const roles: Record<string, MemberRole> = {};
+    rows.forEach(r => { if (isMemberRole(r.role)) roles[r.org_id] = r.role; });
+
+    setOrganizations(orgs);
+    setMemberRoles(roles);
+
+    let remembered: string | null = preferOrgId ?? null;
+    if (!remembered) {
+      try {
+        remembered = localStorage.getItem('peek_current_org_id');
+      } catch {
+        remembered = null;
+      }
+    }
+    const next = pickCurrentOrg(orgs.map(o => o.id), remembered);
+    if (next) rememberOrg(next);
+  }, []);
 
   const switchOrganization = (orgId: string) => {
-    const exists = organizations.some(o => o.id === orgId);
-    if (exists) {
-      setCurrentOrgId(orgId);
-      localStorage.setItem('peek_current_org_id', orgId);
-    }
+    if (memberRoles[orgId]) rememberOrg(orgId);
   };
 
   const createOrganization = async (name: string, subscriptionPlan: 'Starter' | 'Pro' | 'Enterprise', logo?: string) => {
-    const newOrg: Organization = {
-      id: 'org-' + Math.random().toString(36).substring(2, 8),
-      name,
-      subscriptionPlan,
-      logo: logo || undefined,
-      region: 'US-East (Virginia)',
-      created_at: new Date().toISOString()
-    };
-    const updated = [...organizations, newOrg];
-    setOrganizations(updated);
-    localStorage.setItem('peek_organizations', JSON.stringify(updated));
-    setCurrentOrgId(newOrg.id);
-    localStorage.setItem('peek_current_org_id', newOrg.id);
-    await supabase.from('organizations').insert({ id: newOrg.id, name: newOrg.name });
+    const { data: newOrgId, error: createErr } = await supabase.rpc('create_organization', { p_name: name });
+    if (createErr || typeof newOrgId !== 'string') {
+      console.error('createOrganization failed:', createErr?.message);
+      return;
+    }
+    writeOrgPref(newOrgId, { subscriptionPlan, logo: logo || undefined, region: 'US-East (Virginia)' });
+    if (authSession) await loadMemberships(authSession, newOrgId);
   };
 
   const updateOrganization = async (id: string, updates: Partial<Organization>) => {
-    const updated = organizations.map(o => o.id === id ? { ...o, ...updates } : o);
-    setOrganizations(updated);
-    localStorage.setItem('peek_organizations', JSON.stringify(updated));
-    await supabase.from('organizations').update(updates).eq('id', id);
+    const { name, subscriptionPlan, logo, region } = updates;
+    setOrganizations(prev => prev.map(o => o.id === id ? { ...o, ...updates } : o));
+    writeOrgPref(id, { subscriptionPlan, logo, region });
+    if (name !== undefined) {
+      const { error: updErr } = await supabase.from('organizations').update({ name }).eq('org_id', currentOrgId).eq('id', id);
+      if (updErr) console.error('updateOrganization failed:', updErr.message);
+    }
   };
 
   const [providers, setProviders] = useState<Provider[]>([]);
@@ -499,14 +552,13 @@ export const StateProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const [notifications, setNotifications] = useState<Notification[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [authSession, setAuthSession] = useState<SupabaseAuthUser | null>(null);
 
   const [channels, setChannels] = useState<ChannelConfig[]>(() => {
     if (typeof window !== 'undefined') {
       const saved = localStorage.getItem('peek_notification_channels');
       if (saved) {
         try {
-          return JSON.parse(saved);
+          return sanitizeChannels(JSON.parse(saved));
         } catch (e) {
           console.error('Failed to parse channels from localStorage', e);
         }
@@ -533,7 +585,7 @@ export const StateProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const updateChannelConfig = (id: 'slack' | 'teams', webhookUrl: string, targetChannel: string, connected: boolean) => {
     setChannels(prev => {
       const updated = prev.map(c => c.id === id ? { ...c, webhookUrl, targetChannel, connected } : c);
-      localStorage.setItem('peek_notification_channels', JSON.stringify(updated));
+      localStorage.setItem('peek_notification_channels', JSON.stringify(sanitizeChannels(updated)));
       return updated;
     });
   };
@@ -543,7 +595,7 @@ export const StateProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       const saved = localStorage.getItem('peek_enterprise_integrations');
       if (saved) {
         try {
-          return JSON.parse(saved);
+          return sanitizeIntegrations(JSON.parse(saved));
         } catch (e) {
           console.error('Failed to parse enterprise integrations', e);
         }
@@ -552,7 +604,7 @@ export const StateProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     return [
       { id: 'datadog', name: 'Datadog', desc: 'Export telemetry metrics to Datadog dashboards.', icon: 'monitoring', connected: false, config: { apiKey: '', site: 'datadoghq.com' } },
       { id: 'jira', name: 'Jira', desc: 'Auto-create tickets for policy violations and cost anomalies.', icon: 'bug_report', connected: false, config: { siteUrl: '', email: '', apiToken: '' } },
-      { id: 'snowflake', name: 'Snowflake', desc: 'Sync AI spend data to your data warehouse.', icon: 'cloud', connected: true, config: { account: 'sf-demo-123', username: 'PEEK_SYNC', password: '••••••••••••' } },
+      { id: 'snowflake', name: 'Snowflake', desc: 'Sync AI spend data to your data warehouse.', icon: 'cloud', connected: false, config: { account: '', username: '', password: '' } },
       { id: 'pagerduty', name: 'PagerDuty', desc: 'Escalate critical governance incidents to on-call teams.', icon: 'notification_important', connected: false, config: { routingKey: '' } },
     ];
   });
@@ -560,7 +612,7 @@ export const StateProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const updateEnterpriseIntegration = (id: 'datadog' | 'jira' | 'snowflake' | 'pagerduty', connected: boolean, config: Record<string, string>) => {
     setEnterpriseIntegrations(prev => {
       const updated = prev.map(item => item.id === id ? { ...item, connected, config } : item);
-      localStorage.setItem('peek_enterprise_integrations', JSON.stringify(updated));
+      localStorage.setItem('peek_enterprise_integrations', JSON.stringify(sanitizeIntegrations(updated)));
       return updated;
     });
   };
@@ -614,6 +666,14 @@ export const StateProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
   useEffect(() => {
     const loadState = async () => {
+      if (!isCurrentOrgMember) {
+        // Not signed in, or no membership in this org yet: show nothing rather
+        // than another tenant's data or seeded fallbacks.
+        setProviders([]); setRequests([]); setPolicies([]); setBudgets({});
+        setRecommendations([]); setOutcomes([]); setUsers([]); setApiKeys([]);
+        setLoading(false);
+        return;
+      }
       try {
         setLoading(true);
         setError(null);
@@ -650,15 +710,16 @@ export const StateProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         // Helper to filter rows for current organization
         const forCurrentOrg = <T extends Record<string, unknown>>(rows: T[] | null): T[] => {
           if (!rows) return [];
-          return rows.filter(row => !row.org_id || row.org_id === currentOrgId);
+          return rows.filter(row => row.org_id === currentOrgId);
         };
 
         // ── Seed providers if empty ──────────────────────────────────────────
+        const canSeed = canAdminister(currentMemberRole);
         let liveProviders: Provider[] = forCurrentOrg(pData).map(p => mapProvider(p as Record<string, unknown>));
-        if (liveProviders.length === 0) {
+        if (liveProviders.length === 0 && canSeed) {
           const { data: seeded, error: seedPErr } = await supabase
             .from('providers')
-            .insert(SEED_PROVIDERS.map(p => ({ id: p.id, org_id: currentOrgId, name: p.name, status: p.status, api_key: p.apiKey, models: p.models })))
+            .insert(SEED_PROVIDERS.map(p => ({ id: p.id, org_id: currentOrgId, name: p.name, status: p.status, api_key: null, models: p.models })))
             .select();
           if (seedPErr) console.warn('Provider seed error:', seedPErr.message);
           liveProviders = (seeded || SEED_PROVIDERS).map(p => mapProvider(p as Record<string, unknown>));
@@ -667,7 +728,7 @@ export const StateProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
         // ── Seed policies if empty ───────────────────────────────────────────
         let livePolicies: Policy[] = forCurrentOrg(polData) as Policy[];
-        if (livePolicies.length === 0) {
+        if (livePolicies.length === 0 && canSeed) {
           const { data: seededPol, error: seedPolErr } = await supabase
             .from('policies').insert(SEED_POLICIES.map(p => ({ ...p, org_id: currentOrgId }))).select();
           if (seedPolErr) console.warn('Policy seed error:', seedPolErr.message);
@@ -678,7 +739,7 @@ export const StateProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         // ── Seed budgets if empty ────────────────────────────────────────────
         let liveBudgets: Record<string, Budget> = {};
         let budgetRows = forCurrentOrg(bData);
-        if (budgetRows.length === 0) {
+        if (budgetRows.length === 0 && canSeed) {
           const { data: seededB, error: seedBErr } = await supabase
             .from('budgets').insert(SEED_BUDGETS.map(b => ({ ...b, org_id: currentOrgId }))).select();
           if (seedBErr) console.warn('Budget seed error:', seedBErr.message);
@@ -691,7 +752,7 @@ export const StateProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
         // ── Seed recommendations if empty ────────────────────────────────────
         let liveRecs: Recommendation[] = forCurrentOrg(recData) as Recommendation[];
-        if (liveRecs.length === 0) {
+        if (liveRecs.length === 0 && canSeed) {
           const { data: seededRec, error: seedRecErr } = await supabase
             .from('recommendations').insert(SEED_RECOMMENDATIONS.map(r => ({ ...r, org_id: currentOrgId }))).select();
           if (seedRecErr) console.warn('Recommendations seed error:', seedRecErr.message);
@@ -700,7 +761,7 @@ export const StateProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
         // ── Seed outcomes if empty ───────────────────────────────────────────
         let liveOutcomes: Outcome[] = forCurrentOrg(oData).map(o => mapOutcome(o as Record<string, unknown>));
-        if (liveOutcomes.length === 0) {
+        if (liveOutcomes.length === 0 && canSeed) {
           const { data: seededO, error: seedOErr } = await supabase
             .from('outcomes').insert(SEED_OUTCOMES.map(o => ({ ...o, org_id: currentOrgId }))).select();
           if (seedOErr) console.warn('Outcomes seed error:', seedOErr.message);
@@ -710,7 +771,7 @@ export const StateProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
         // ── Seed users if empty ──────────────────────────────────────────────
         let liveUsers: User[] = forCurrentOrg(uData) as User[];
-        if (liveUsers.length === 0) {
+        if (liveUsers.length === 0 && canSeed) {
           const { data: seededU, error: seedUErr } = await supabase
             .from('users').insert(SEED_USERS.map(u => ({ ...u, org_id: currentOrgId }))).select();
           if (seedUErr) console.warn('Users seed error:', seedUErr.message);
@@ -720,28 +781,16 @@ export const StateProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
         // ── Load & Merge Virtual API Keys from Supabase + LocalStorage ────
         const dbKeys: VirtualKey[] = forCurrentOrg(kData) as VirtualKey[];
-        const cachedKeys: VirtualKey[] = getStoredVirtualKeys().filter(
-          k => k.org_id === currentOrgId
-        );
-        const keyMap = new Map<string, VirtualKey>();
-        dbKeys.forEach(k => keyMap.set(k.id, k));
-        cachedKeys.forEach(k => { if (!keyMap.has(k.id)) keyMap.set(k.id, k); });
-        const mergedKeys = Array.from(keyMap.values()).sort(
+        const sortedKeys = [...dbKeys].sort(
           (a, b) => new Date(b.created_at ?? 0).getTime() - new Date(a.created_at ?? 0).getTime()
         );
-        setApiKeys(mergedKeys);
-        saveStoredVirtualKeys(mergedKeys);
+        setApiKeys(sortedKeys);
 
         // ── Load & Merge telemetry requests from Supabase + LocalStorage ─────
         const dbReqs: TelemetryRequest[] = forCurrentOrg(rData) as TelemetryRequest[];
-        const cachedReqs: TelemetryRequest[] = getStoredRequests();
-        const reqMap = new Map<string, TelemetryRequest>();
-        dbReqs.forEach(r => reqMap.set(r.id, r));
-        cachedReqs.forEach(r => { if (!reqMap.has(r.id)) reqMap.set(r.id, r); });
+        let liveRequests = [...dbReqs].sort((a, b) => a.timestamp - b.timestamp);
 
-        let liveRequests = Array.from(reqMap.values()).sort((a, b) => a.timestamp - b.timestamp);
-
-        if (liveRequests.length === 0 && liveProviders.some(p => p.status === 'connected')) {
+        if (liveRequests.length === 0 && canSeed && liveProviders.some(p => p.status === 'connected')) {
           console.log('[Peek] Seeding historical telemetry requests into Supabase & LocalStorage...');
           const { requests: seedReqs, budgetSpend } = generateSeedRequests(liveProviders, currentOrgId);
           const batchSize = 300;
@@ -752,7 +801,7 @@ export const StateProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           // Update budget spend totals
           for (const team in budgetSpend) {
             const newSpent = (liveBudgets[team]?.spent || 0) + budgetSpend[team];
-            await supabase.from('budgets').update({ spent: newSpent }).eq('team', team);
+            await supabase.from('budgets').update({ spent: newSpent }).eq('org_id', currentOrgId).eq('team', team);
             liveBudgets = { ...liveBudgets, [team]: { ...liveBudgets[team], spent: newSpent } };
           }
           setBudgets({ ...liveBudgets });
@@ -760,7 +809,6 @@ export const StateProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         }
 
         setRequests(liveRequests);
-        saveStoredRequests(liveRequests);
 
         // ── Dynamically generate AI recommendations based on live telemetry ──
         const dynamicRecs = generateDynamicRecommendations(
@@ -782,7 +830,7 @@ export const StateProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     };
 
     loadState();
-  }, [currentOrgId]);
+  }, [currentOrgId, currentMemberRole, isCurrentOrgMember]);
 
   // ─── 2. Realtime subscriptions for ALL tables ───────────────────────────────
 
@@ -900,86 +948,38 @@ export const StateProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     };
   }, []);
 
-  // Helper to transition user status and enforce Super Admin for admin emails
-  const handleStatusTransition = useCallback(async (authUser: SupabaseAuthUser) => {
-    const email = authUser.email?.toLowerCase();
-    if (!email) return;
-
-    const userMetaOrg = authUser.user_metadata?.org_id;
-    const matchingUser = users.find(u => u.email.toLowerCase() === email);
-    const targetOrgId = userMetaOrg || matchingUser?.org_id || currentOrgId || 'org-default';
-
-    if (targetOrgId && targetOrgId !== currentOrgId) {
-      setCurrentOrgId(targetOrgId);
-      localStorage.setItem('peek_current_org_id', targetOrgId);
-    }
-
-    const shouldBeSuperAdmin = email.includes('ammu') || email.endsWith('@peek.ai');
-
-    if (matchingUser) {
-      if (shouldBeSuperAdmin && matchingUser.role !== 'Super Admin') {
-        console.log(`[Peek] Upgrading ${email} to Super Admin in DB & State`);
-        setUsers(prev => prev.map(u => u.email.toLowerCase() === email ? { ...u, role: 'Super Admin', status: 'Active' as const, org_id: targetOrgId } : u));
-        await supabase.from('users').update({ role: 'Super Admin', status: 'Active', id: authUser.id, org_id: targetOrgId }).eq('email', matchingUser.email);
-      } else if (matchingUser.status === 'Pending') {
-        console.log(`[Peek] Transitioning user ${matchingUser.email} from Pending to Active`);
-        setUsers(prev => prev.map(u => u.id === matchingUser.id ? { ...u, status: 'Active' as const, id: authUser.id, org_id: targetOrgId } : u));
-        await supabase.from('users').update({ status: 'Active', id: authUser.id, org_id: targetOrgId }).eq('email', matchingUser.email);
-      }
-    } else {
-      const assignedRole = shouldBeSuperAdmin ? 'Super Admin' : (authUser.user_metadata?.role as string) || 'Super Admin';
-      console.log(`[Peek] ${email} signed in — auto-creating user record as '${assignedRole}' under org ${targetOrgId}`);
-      // Sanitize name — de-duplicate if metadata accidentally doubled it (e.g. "aswini m aswini m")
-      const rawName: string = (authUser.user_metadata?.name || email.split('@')[0]).trim();
-      const words = rawName.split(/\s+/);
-      const half = Math.floor(words.length / 2);
-      const cleanName = (words.length >= 2 && words.slice(0, half).join(' ').toLowerCase() === words.slice(half).join(' ').toLowerCase())
-        ? words.slice(0, half).join(' ')
-        : rawName;
-      const newUser = {
-        id: authUser.id,
-        org_id: targetOrgId,
-        name: cleanName,
-        email: authUser.email as string,
-        role: assignedRole,
-        status: 'Active' as const,
-      };
-      setUsers(prev => [...prev, newUser]);
-      await supabase.from('users').upsert(newUser, { onConflict: 'email' });
-    }
-  }, [users, currentOrgId]);
-
   // ─── Auth State Listener ───────────────────────────────────────────────────
   useEffect(() => {
     // 1. Get initial session
-    supabase.auth.getSession().then(({ data: { session } }) => {
-      setAuthSession(session?.user ?? null);
-      if (session?.user) {
-        handleStatusTransition(session.user);
+    clearLegacyLocalState();
+
+    const applySession = (user: SupabaseAuthUser | null) => {
+      setAuthSession(user);
+      if (user) {
+        loadMemberships(user);
+      } else {
+        setOrganizations([]);
+        setMemberRoles({});
+        setCurrentOrgId('');
       }
-    });
+    };
+
+    supabase.auth.getSession().then(({ data: { session } }) => applySession(session?.user ?? null));
 
     // 2. Listen for auth changes
-    const { data: { subscription } } = supabase.auth.onAuthStateChange(async (_event, session) => {
-      setAuthSession(session?.user ?? null);
-      if (session?.user) {
-        handleStatusTransition(session.user);
-      }
+    const { data: { subscription } } = supabase.auth.onAuthStateChange((event, session) => {
+      // Token refreshes don't change membership; avoid reloading on every refresh.
+      if (event === 'TOKEN_REFRESHED') return;
+      applySession(session?.user ?? null);
     });
 
     return () => {
       subscription.unsubscribe();
     };
-  }, [handleStatusTransition]);
+  }, [loadMemberships]);
 
-  // Derive active user role — ammu2406sm@gmail.com and @peek.ai are ALWAYS Super Admin
-  const userEmail = authSession?.email?.toLowerCase() || '';
-  const loggedInUserRecord = users.find(u => u.email.toLowerCase() === userEmail);
-  const isSuperAdminEmail = userEmail.includes('ammu') || userEmail.endsWith('@peek.ai') || userEmail === '';
-  const currentUserRole: 'Super Admin' | 'Governance Manager' | 'Viewer' = isSuperAdminEmail
-    ? 'Super Admin'
-    : (loggedInUserRecord?.role as 'Super Admin' | 'Governance Manager' | 'Viewer') || 'Super Admin';
-
+  // Role comes only from org_members. Logged out or unknown means least privilege.
+  const currentUserRole = memberRoleToUiRole(authSession ? currentMemberRole : null);
 
   const signOut = async () => {
     await supabase.auth.signOut();
@@ -1000,7 +1000,7 @@ export const StateProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const updateBudgetLimit = async (team: string, limit: number) => {
     const prev = budgets[team];
     setBudgets(b => ({ ...b, [team]: { ...b[team], limit } }));
-    const { error } = await supabase.from('budgets').update({ limit_amount: limit }).eq('team', team);
+    const { error } = await supabase.from('budgets').update({ limit_amount: limit }).eq('org_id', currentOrgId).eq('team', team);
     if (error) {
       console.error('updateBudgetLimit failed:', error.message);
       setBudgets(b => ({ ...b, [team]: prev })); // rollback
@@ -1012,7 +1012,7 @@ export const StateProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     if (!policy) return;
     const nextActive = !policy.active;
     setPolicies(prev => prev.map(p => p.id === id ? { ...p, active: nextActive } : p));
-    const { error } = await supabase.from('policies').update({ active: nextActive }).eq('id', id);
+    const { error } = await supabase.from('policies').update({ active: nextActive }).eq('org_id', currentOrgId).eq('id', id);
     if (error) {
       console.error('togglePolicy failed:', error.message);
       setPolicies(prev => prev.map(p => p.id === id ? { ...p, active: policy.active } : p)); // rollback
@@ -1035,7 +1035,7 @@ export const StateProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const applyRecommendation = async (id: string) => {
     const prev = recommendations.find(r => r.id === id);
     setRecommendations(prev => prev.map(r => r.id === id ? { ...r, status: 'applied' as const } : r));
-    const { error } = await supabase.from('recommendations').update({ status: 'applied' }).eq('id', id);
+    const { error } = await supabase.from('recommendations').update({ status: 'applied' }).eq('org_id', currentOrgId).eq('id', id);
     if (error) {
       console.error('applyRecommendation failed:', error.message);
       if (prev) setRecommendations(recs => recs.map(r => r.id === id ? prev : r));
@@ -1045,7 +1045,7 @@ export const StateProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const dismissRecommendation = async (id: string) => {
     const prev = recommendations.find(r => r.id === id);
     setRecommendations(recs => recs.map(r => r.id === id ? { ...r, status: 'dismissed' as const } : r));
-    const { error } = await supabase.from('recommendations').update({ status: 'dismissed' }).eq('id', id);
+    const { error } = await supabase.from('recommendations').update({ status: 'dismissed' }).eq('org_id', currentOrgId).eq('id', id);
     if (error) {
       console.error('dismissRecommendation failed:', error.message);
       if (prev) setRecommendations(recs => recs.map(r => r.id === id ? prev : r));
@@ -1059,11 +1059,12 @@ export const StateProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     const updated = providers.map(p => {
       if (p.id !== id) return p;
       nextStatus = p.status === 'connected' ? 'disconnected' : 'connected';
-      nextApiKey = apiKey !== undefined ? apiKey : (nextStatus === 'connected' ? 'sk-new-••••••••••••••••' : '');
+      nextApiKey = '';
+      void apiKey; // provider keys are not stored until the encrypted credential store (S6/S7)
       return { ...p, status: nextStatus, apiKey: nextApiKey };
     });
     setProviders(updated);
-    const { error } = await supabase.from('providers').update({ status: nextStatus, api_key: nextApiKey }).eq('id', id);
+    const { error } = await supabase.from('providers').update({ status: nextStatus, api_key: null }).eq('org_id', currentOrgId).eq('id', id);
     if (error) {
       console.error('toggleProvider failed:', error.message);
       setProviders(prevProviders); // rollback
@@ -1087,7 +1088,7 @@ export const StateProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const deleteUser = async (id: string) => {
     const prev = users;
     setUsers(prev => prev.filter(u => u.id !== id));
-    const { error } = await supabase.from('users').delete().eq('id', id);
+    const { error } = await supabase.from('users').delete().eq('org_id', currentOrgId).eq('id', id);
     if (error) {
       console.error('deleteUser failed:', error.message);
       setUsers(prev); // rollback
@@ -1099,7 +1100,7 @@ export const StateProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const updateUserRole = async (id: string, role: string) => {
     const prev = users.find(u => u.id === id);
     setUsers(prev => prev.map(u => u.id === id ? { ...u, role } : u));
-    const { error } = await supabase.from('users').update({ role }).eq('id', id);
+    const { error } = await supabase.from('users').update({ role }).eq('org_id', currentOrgId).eq('id', id);
     if (error) {
       console.error('updateUserRole failed:', error.message);
       if (prev) setUsers(us => us.map(u => u.id === id ? prev : u));
@@ -1109,7 +1110,7 @@ export const StateProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const activateUser = async (id: string) => {
     const prev = users.find(u => u.id === id);
     setUsers(prev => prev.map(u => u.id === id ? { ...u, status: 'Active' as const } : u));
-    const { error } = await supabase.from('users').update({ status: 'Active' }).eq('id', id);
+    const { error } = await supabase.from('users').update({ status: 'Active' }).eq('org_id', currentOrgId).eq('id', id);
     if (error) {
       console.error('activateUser failed:', error.message);
       if (prev) setUsers(us => us.map(u => u.id === id ? prev : u));
@@ -1119,49 +1120,50 @@ export const StateProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   // ─── Virtual API Keys Operations ──────────────────────────────────────────
 
   const generateVirtualKey = async (team: string, name: string) => {
-    const randomHex = Array.from({ length: 16 }, () => Math.floor(Math.random() * 16).toString(16)).join('');
-    const prefix = `pk_live_${team.toLowerCase().slice(0, 3)}`;
-    const rawKey = `${prefix}_${randomHex}`;
-    const id = 'key-' + Math.random().toString(36).substring(2, 9);
-    const newKey: VirtualKey = {
-      id,
-      org_id: currentOrgId,
-      team,
-      name,
-      key_prefix: prefix,
-      key_hash: 'hash_' + randomHex.slice(0, 8),
-      active: true,
-      created_at: new Date().toISOString()
-    };
-
-    setApiKeys(prev => {
-      const updated = [newKey, ...prev];
-      saveStoredVirtualKeys(updated);
-      return updated;
+    // Keys are generated and hashed in the database; the raw key is returned
+    // once here and is never stored by Peek or the browser.
+    const { data, error: rpcErr } = await supabase.rpc('create_virtual_key', {
+      p_org_id: currentOrgId,
+      p_team: team,
+      p_name: name,
     });
-    const { error } = await supabase.from('api_keys').insert(newKey);
-    if (error) {
-      // Supabase write failed — key stays in localStorage so it survives a refresh
-      // but we warn so the operator is aware the DB is out of sync
-      console.warn('generateVirtualKey Supabase write failed (key kept in localStorage):', error.message);
+    if (rpcErr || !data) {
+      console.error('generateVirtualKey failed:', rpcErr?.message);
+      return { success: false, error: rpcErr?.message || 'Could not create key' };
     }
-    // Always return success if we at least persisted locally
-    return { success: true, rawKey };
+    const created = data as { id: string; key: string; key_prefix: string; team: string; name: string; created_at: string };
+    const newKey: VirtualKey = {
+      id: created.id,
+      org_id: currentOrgId,
+      team: created.team,
+      name: created.name,
+      key_prefix: created.key_prefix,
+      key_hash: '',
+      active: true,
+      created_at: created.created_at,
+    };
+    setApiKeys(prev => [newKey, ...prev]);
+    return { success: true, rawKey: created.key };
   };
 
   const revokeVirtualKey = async (id: string) => {
     const prev = apiKeys;
-    setApiKeys(prevKeys => {
-      const updated = prevKeys.map(k => k.id === id ? { ...k, active: false } : k);
-      saveStoredVirtualKeys(updated);
-      return updated;
-    });
-    const { error } = await supabase.from('api_keys').update({ active: false }).eq('id', id);
+    setApiKeys(prevKeys => prevKeys.map(k => k.id === id ? { ...k, active: false } : k));
+    const { error } = await supabase.from('api_keys').update({ active: false }).eq('org_id', currentOrgId).eq('id', id);
     if (error) {
       console.error('revokeVirtualKey failed:', error.message);
       setApiKeys(prev);
-      saveStoredVirtualKeys(prev);
     }
+  };
+
+  const refreshUsers = async () => {
+    if (!isCurrentOrgMember) return;
+    const { data, error: usersErr } = await supabase.from('users').select('*').eq('org_id', currentOrgId);
+    if (usersErr) {
+      console.warn('refreshUsers failed:', usersErr.message);
+      return;
+    }
+    setUsers((data ?? []) as User[]);
   };
 
   // ─── Notification channel actions ─────────────────────────────────────────
@@ -1319,13 +1321,12 @@ export const StateProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     // Optimistic update — keep in local state AND local storage so it NEVER disappears
     setRequests(prev => {
       const updated = [...prev, newRequest];
-      saveStoredRequests(updated);
       setRecommendations(prevRecs => generateDynamicRecommendations(updated, policies, budgets, providers, prevRecs));
       return updated;
     });
 
     // Write to Supabase (best-effort — don't rollback on failure so UI stays consistent)
-    const { error: reqErr } = await supabase.from('requests').insert({ ...newRequest, org_id: currentOrgId });
+    const { error: reqErr } = await supabase.from('requests').insert({ ...newRequest, org_id: currentOrgId, prompt: null, response: null });
     if (reqErr) {
       console.warn('[Peek] Request insert to Supabase failed (kept in local state):', reqErr.message);
     }
@@ -1346,27 +1347,25 @@ export const StateProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     try {
       setLoading(true);
       // Delete all requests
-      await supabase.from('requests').delete().neq('id', '');
+      await supabase.from('requests').delete().eq('org_id', currentOrgId);
       // Reset budget spend
       for (const team in budgets) {
-        await supabase.from('budgets').update({ spent: 0 }).eq('team', team);
+        await supabase.from('budgets').update({ spent: 0 }).eq('org_id', currentOrgId).eq('team', team);
       }
       // Reset recommendations to active
-      await supabase.from('recommendations').update({ status: 'active' }).neq('id', '');
+      await supabase.from('recommendations').update({ status: 'active' }).eq('org_id', currentOrgId);
       // Re-seed telemetry from live providers
-      const { requests: seedReqs, budgetSpend } = generateSeedRequests(providers);
+      const { requests: seedReqs, budgetSpend } = generateSeedRequests(providers, currentOrgId);
       const batchSize = 300;
       for (let i = 0; i < seedReqs.length; i += batchSize) {
         await supabase.from('requests').insert(seedReqs.slice(i, i + batchSize));
       }
       const freshBudgets = { ...budgets };
       for (const team in budgetSpend) {
-        await supabase.from('budgets').update({ spent: budgetSpend[team] }).eq('team', team);
+        await supabase.from('budgets').update({ spent: budgetSpend[team] }).eq('org_id', currentOrgId).eq('team', team);
         if (freshBudgets[team]) freshBudgets[team] = { ...freshBudgets[team], spent: budgetSpend[team] };
       }
-      localStorage.removeItem('peek_telemetry_requests');
       setRequests(seedReqs);
-      saveStoredRequests(seedReqs);
       const freshRecs = generateDynamicRecommendations(seedReqs, policies, freshBudgets, providers, []);
       setRecommendations(freshRecs);
     } catch (err) {
@@ -1392,7 +1391,8 @@ export const StateProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       ];
       const modelIds = discovered.map(m => m.id);
 
-      // Mask key for security: e.g. "sk-proj-••••••••••••abcd"
+      // Masked form is kept in memory for this session only; the key itself is
+      // never stored (encrypted credential store arrives in S6/S7).
       const maskedKey = apiKey.length > 8
         ? `${apiKey.slice(0, 7)}••••••••••••${apiKey.slice(-4)}`
         : '••••••••••••';
@@ -1422,10 +1422,10 @@ export const StateProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         id: providerId,
         name: provName,
         status: 'connected',
-        api_key: maskedKey,
+        api_key: null, // not stored until the encrypted credential store (S6/S7)
         models: modelIds,
         org_id: currentOrgId
-      });
+      }, { onConflict: 'org_id,id' });
 
       return { success: true, models: modelIds };
     } catch (err: unknown) {
@@ -1463,10 +1463,10 @@ export const StateProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       organizations, currentOrganization, switchOrganization, createOrganization, updateOrganization,
       connectedModels, connectProviderWithCredentials, sendPasswordResetEmail,
       providers, requests, setRequests, policies, budgets, recommendations, outcomes, users, notifications, apiKeys,
-      channels, enterpriseIntegrations, loading, error, currentUserRole,
+      channels, enterpriseIntegrations, loading, error, currentUserRole, currentMemberRole,
       updateBudgetLimit, togglePolicy, addPolicy,
       applyRecommendation, dismissRecommendation, toggleProvider,
-      inviteUser, deleteUser, updateUserRole, activateUser,
+      inviteUser, refreshUsers, deleteUser, updateUserRole, activateUser,
       generateVirtualKey, revokeVirtualKey,
       sendTestNotification, updateChannelConfig, updateEnterpriseIntegration,
       routeGatewayRequest, runRecommendationScan, resetSystemState,
