@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { useAppState } from '../context/StateContext';
 import { supabase } from '../lib/supabase';
+import { escapeHtml } from '../lib/security';
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -422,9 +423,9 @@ export const ReportsScreen: React.FC = () => {
         }).length;
         polRows += `
           <tr>
-            <td><strong>${p.name}</strong></td>
-            <td>${p.type}</td>
-            <td style="text-transform: uppercase;"><code>${p.action}</code></td>
+            <td><strong>${escapeHtml(p.name)}</strong></td>
+            <td>${escapeHtml(p.type)}</td>
+            <td style="text-transform: uppercase;"><code>${escapeHtml(p.action)}</code></td>
             <td><span class="badge ${p.active ? 'badge-success' : 'badge-info'}">${p.active ? 'Active' : 'Inactive'}</span></td>
             <td><strong>${count}</strong> triggers</td>
           </tr>
@@ -440,10 +441,10 @@ export const ReportsScreen: React.FC = () => {
           incidentRows += `
             <tr>
               <td>${new Date(r.timestamp).toLocaleDateString()}</td>
-              <td><strong>${r.team}</strong></td>
-              <td><code>${r.model}</code></td>
-              <td><span class="badge ${r.status.includes('Block') ? 'badge-critical' : 'badge-warning'}">${r.status}</span></td>
-              <td><div style="max-width: 250px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;"><code>${r.prompt}</code></div></td>
+              <td><strong>${escapeHtml(r.team)}</strong></td>
+              <td><code>${escapeHtml(r.model)}</code></td>
+              <td><span class="badge ${r.status.includes('Block') ? 'badge-critical' : 'badge-warning'}">${escapeHtml(r.status)}</span></td>
+              <td><div style="max-width: 250px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;"><code>${r.prompt ? escapeHtml(r.prompt) : 'Not stored'}</code></div></td>
             </tr>
           `;
         });

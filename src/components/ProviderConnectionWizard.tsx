@@ -133,7 +133,7 @@ export const ProviderConnectionWizard: React.FC<ProviderConnectionWizardProps> =
         {step === 1 && (
           <div className="space-y-4">
             <p className="text-body-sm text-on-surface-variant">
-              Choose an enterprise AI provider to connect to {currentOrganization.name}. Credentials are encrypted at rest using envelope encryption.
+              Choose an enterprise AI provider to connect to {currentOrganization.name}. Provider keys are not stored yet; encrypted credential storage is coming.
             </p>
 
             <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
@@ -212,7 +212,7 @@ export const ProviderConnectionWizard: React.FC<ProviderConnectionWizardProps> =
                   />
                 </div>
                 <p className="text-[11px] text-on-surface-variant mt-1">
-                  Keys are stored encrypted with HSM backend envelope keys. They are never exposed to the web client.
+                  This key is used only for this session and is not saved by Peek. Encrypted credential storage is coming.
                 </p>
               </div>
 
@@ -347,7 +347,7 @@ export const ProviderConnectionWizard: React.FC<ProviderConnectionWizardProps> =
                 {selectedProvObj.name} Connected!
               </h4>
               <p className="text-body-sm text-on-surface-variant max-w-md mx-auto mt-1">
-                Your credentials have been securely stored in encrypted vault for <strong>{currentOrganization.name}</strong>. Telemetry proxy and policy guardrails are now active.
+                The provider is marked connected for <strong>{currentOrganization.name}</strong>. Your key was not stored; send traffic through a Peek virtual key to apply policy guardrails.
               </p>
             </div>
 
