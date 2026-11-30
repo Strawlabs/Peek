@@ -1,0 +1,200 @@
+---
+title: Peek analytical fact store (ClickHouse; Postgres tables of the same shape in P1)
+---
+erDiagram
+    %% Every fact shares the envelope:
+    %% org_id, provider, workspace_id, source_adapter, evidence_class,
+    %% period_start, period_end, grain, idempotency_key, revision,
+    %% raw_ref, ingested_at, calc_version.
+    %% Engine for base facts: ReplacingMergeTree(revision)
+    %% PARTITION BY toYYYYMM(period_start)
+    %% ORDER BY (org_id, period_start, provider, product, actor_id, idempotency_key)
+
+    fact_usage_bucket {
+        UUID org_id "ORDER BY 1st"
+        LowCardinality provider
+        String workspace_id
+        LowCardinality source_adapter
+        LowCardinality evidence_class "measured"
+        DateTime period_start
+        DateTime period_end
+        LowCardinality grain "1h | 1d"
+        LowCardinality product "chat | claude_code | cowork | codex | messages_api ..."
+        LowCardinality model
+        LowCardinality service_tier
+        LowCardinality actor_type
+        String actor_id "user | api_key | service_account"
+        String api_key_id
+        String project_id
+        String rbac_group_id
+        String agent_id
+        UInt64 input_tokens
+        UInt64 output_tokens
+        UInt64 cache_read_tokens
+        UInt64 cache_write_tokens
+        UInt64 reasoning_tokens
+        UInt64 requests
+        UInt64 sessions
+        Decimal credits "38,10"
+        Decimal list_equivalent_amount "never actual spend"
+        Map attrs "LowCardinality String to String"
+        FixedString idempotency_key "sha256"
+        UInt32 revision
+        String raw_ref "raw_manifest.id"
+        DateTime ingested_at
+    }
+    fact_cost_bucket {
+        UUID org_id
+        LowCardinality provider
+        String workspace_id
+        LowCardinality evidence_class "measured"
+        Date period_start
+        LowCardinality grain "1d"
+        LowCardinality product
+        LowCardinality model
+        String actor_id
+        String project_id
+        String api_key_id
+        LowCardinality cost_type "tokens | web_search | code_execution | session"
+        LowCardinality line_item
+        Decimal actual_amount "38,10 after discounts"
+        Decimal list_amount "38,10"
+        LowCardinality currency
+        Map attrs
+        FixedString idempotency_key
+        UInt32 revision
+        String raw_ref
+    }
+    fact_activity_daily {
+        UUID org_id
+        LowCardinality provider
+        Date period_start
+        LowCardinality product
+        String actor_id
+        UInt32 messages
+        UInt32 conversations
+        UInt32 sessions
+        UInt32 lines_added
+        UInt32 lines_removed
+        UInt32 commits
+        UInt32 pull_requests
+        UInt32 tool_accepts
+        UInt32 tool_rejects
+        UInt8 is_active
+        Map attrs
+        FixedString idempotency_key
+        UInt32 revision
+        String raw_ref
+    }
+    fact_request_event {
+        UUID org_id
+        DateTime64 ts "ms"
+        LowCardinality source_adapter "proxy | otel | litellm"
+        LowCardinality provider
+        LowCardinality model
+        String actor_id
+        String virtual_key_id
+        String application_id
+        String agent_id
+        String agent_version
+        String parent_agent_id
+        String trace_id "bloom index"
+        String span_id
+        String task_id "work item"
+        LowCardinality environment "prod | dev | test"
+        UInt32 input_tokens
+        UInt32 output_tokens
+        UInt32 cache_read_tokens
+        UInt32 reasoning_tokens
+        Float32 latency_ms
+        LowCardinality status
+        Decimal computed_cost "price_book version"
+        LowCardinality guardrail_outcome "allow | redact | block"
+        Map attrs "gen_ai.* and customer tags"
+        FixedString idempotency_key
+    }
+    fact_allocation {
+        UUID org_id
+        UUID allocation_run_id "Postgres allocation_runs"
+        UUID billing_record_id
+        Date period_start
+        LowCardinality target_type "person | team | agent | project"
+        String target_id
+        Decimal basis_value
+        Decimal share "basis_value / denominator"
+        Decimal allocated_amount "38,10"
+        LowCardinality currency
+        LowCardinality evidence_class "allocated"
+        UInt32 revision
+    }
+
+    %% ---------- Rollups (materialized views) ----------
+    agg_daily_usage {
+        UUID org_id
+        Date day
+        LowCardinality provider
+        LowCardinality product
+        LowCardinality model
+        String actor_id
+        String project_id
+        String agent_id
+        SimpleAggregateFunction tokens_sum
+        SimpleAggregateFunction requests_sum
+        SimpleAggregateFunction credits_sum
+    }
+    agg_daily_cost {
+        UUID org_id
+        Date day
+        LowCardinality provider
+        LowCardinality product
+        LowCardinality model
+        String actor_id
+        String project_id
+        LowCardinality currency
+        SimpleAggregateFunction actual_amount_sum
+        SimpleAggregateFunction list_amount_sum
+    }
+    agg_daily_activity {
+        UUID org_id
+        Date day
+        LowCardinality product
+        String actor_id
+        AggregateFunction active_users "uniqState"
+        SimpleAggregateFunction messages_sum
+        SimpleAggregateFunction loc_sum
+    }
+
+    %% ---------- Dictionaries loaded from Postgres ----------
+    dict_identity {
+        String actor_key PK "provider:actor_type:actor_id"
+        UUID person_id
+        UUID team_id
+        String confidence
+        Date valid_from "range dictionary"
+        Date valid_to
+    }
+    dict_team {
+        UUID team_id PK
+        String team_name
+        String cost_centre
+        UUID parent_team_id
+    }
+    pg_raw_manifest {
+        UUID id PK "Postgres raw_manifest"
+        String object_key
+    }
+
+    %% ---------- Relationships ----------
+    fact_usage_bucket ||--|| agg_daily_usage : "MV rolls up"
+    fact_cost_bucket ||--|| agg_daily_cost : "MV rolls up"
+    fact_activity_daily ||--|| agg_daily_activity : "MV rolls up"
+    fact_request_event ||--|| agg_daily_usage : "MV rolls up (proxy and otel)"
+    dict_identity }o--|| dict_team : "belongs to"
+    fact_usage_bucket }o--o| dict_identity : "dictGet actor"
+    fact_cost_bucket }o--o| dict_identity : "dictGet actor"
+    fact_activity_daily }o--o| dict_identity : "dictGet actor"
+    fact_request_event }o--o| dict_identity : "dictGet actor"
+    fact_allocation }o--o| dict_team : "target team"
+    fact_usage_bucket }o--|| pg_raw_manifest : "raw_ref"
+    fact_cost_bucket }o--|| pg_raw_manifest : "raw_ref"
+    fact_activity_daily }o--|| pg_raw_manifest : "raw_ref"

@@ -1,0 +1,252 @@
+---
+title: Peek multi-tool billing model (L1 commercial, L2 charges FOCUS-aligned, L3 consumption, L4 assignment)
+---
+erDiagram
+    %% Supersedes billing_records, seat_inventory, allocation_runs in db-schema-postgres.mmd
+    %% L1 + L2 live in Postgres. L3 + wide L4 live in the OLAP engine.
+
+    %% ---------- L1 Commercial ----------
+    party {
+        uuid id PK
+        text name "Anthropic, Cursor, GitHub, AWS, Microsoft ..."
+        text[] roles "publisher | provider | invoice_issuer | reseller | customer_entity"
+    }
+    billing_account {
+        uuid id PK
+        uuid org_id FK
+        uuid parent_id FK "tree: payer > linked, enterprise > org > cost centre"
+        uuid invoice_issuer_party_id FK
+        text external_id
+        text account_type "payer | sub_account | cost_centre | workspace | project"
+        int cycle_anchor_day
+        text timezone
+        char3 billing_currency
+    }
+    contract {
+        uuid id PK
+        uuid billing_account_id FK
+        date term_start
+        date term_end
+        bool auto_renew
+        numeric commit_amount "nullable"
+        text payment_terms "prepaid | arrears | annual_upfront"
+        uuid evidence_raw_id FK
+    }
+    offering {
+        uuid id PK
+        uuid contract_id FK
+        text tool "claude_app | cursor | copilot | chatgpt | api | bedrock | azure_openai"
+        text kind "seat_plan | api | provisioned | credit_pack"
+        text plan_name
+    }
+    price_component {
+        uuid id PK
+        uuid offering_id FK
+        text type "seat_fee | included_pool | usage_rate | tier_rate | multiplier | provisioned_rate | commitment | prepaid_credit | discount | minimum | tax"
+        text unit "seat_month | token | request | credit | ptu_hour | usd"
+        numeric rate
+        numeric tier_from
+        numeric tier_to
+        jsonb applies_to "sku, model, product filters"
+        text pool_scope "per_seat | shared"
+        text reset "cycle | none"
+        int priority "drawdown order"
+        date effective_from
+        date effective_to
+    }
+    credit_lot {
+        uuid id PK
+        uuid offering_id FK
+        text source "purchase | promo | commit"
+        numeric qty
+        text unit
+        numeric purchase_cost
+        timestamptz expires_at
+        int drawdown_priority
+    }
+    entitlement {
+        uuid id PK
+        uuid offering_id FK
+        uuid person_id FK
+        text seat_type "standard | premium | codex | automation"
+        date effective_from
+        date effective_to "drives proration"
+    }
+    sku {
+        uuid id PK
+        uuid provider_party_id FK
+        uuid publisher_party_id FK
+        text sku_code
+        text model
+        text pricing_unit
+    }
+    sku_price {
+        uuid id PK
+        uuid sku_id FK
+        numeric list_unit_price
+        jsonb conditions "batch, long_context, tier, region, cache_ttl"
+        date effective_from
+        date effective_to
+    }
+
+    %% ---------- L2 Charges (FOCUS-aligned) ----------
+    charge {
+        uuid id PK
+        uuid org_id FK
+        uuid billing_account_id FK
+        uuid sub_account_id FK
+        uuid invoice_issuer_party_id FK
+        uuid provider_party_id FK
+        uuid publisher_party_id FK
+        text invoice_id
+        text charge_category "Usage | Purchase | Tax | Credit | Adjustment"
+        text charge_class "null | Correction"
+        uuid corrects_charge_id FK
+        text charge_frequency "one_time | recurring | usage_based"
+        uuid sku_price_id FK
+        uuid commitment_contract_id FK
+        uuid credit_lot_id FK
+        date billing_period_start
+        timestamptz charge_period_start
+        timestamptz charge_period_end
+        numeric pricing_quantity
+        text pricing_unit
+        numeric consumed_quantity
+        text consumed_unit
+        numeric list_cost
+        numeric contracted_cost
+        numeric billed_cost "cash view"
+        numeric effective_cost "amortised view"
+        text pricing_currency "USD or virtual credits"
+        numeric pricing_currency_effective_cost
+        char3 billing_currency
+        numeric fx_rate
+        text origin "invoice | cost_api | expense | focus_export | rated_by_peek | amortised_by_peek"
+        text spend_identity UK "issuer + invoice + line"
+        uuid evidence_raw_id FK
+        int revision
+        text calc_version
+    }
+    invoice {
+        uuid id PK
+        uuid billing_account_id FK
+        text invoice_number
+        date issued_on
+        numeric total "conservation check"
+        char3 currency
+        uuid evidence_raw_id FK
+    }
+    rating_run {
+        uuid id PK
+        uuid billing_account_id FK
+        date cycle_start
+        date cycle_end
+        text calc_version
+        numeric predicted_total
+        numeric billed_total
+        numeric variance "must be explained"
+        text status "ok | variance_open | failed"
+    }
+
+    %% ---------- L3 Consumption (OLAP) ----------
+    consumption {
+        uuid org_id
+        datetime period_start
+        text grain "request | 1h | 1d"
+        text tool
+        uuid publisher_party_id
+        text model
+        text product
+        text actor_id
+        uuid identity_id
+        text api_key_id
+        text agent_id
+        text trace_id
+        text task_id
+        numeric consumed_quantity
+        text consumed_unit
+        map measures "tokens by type, requests, sessions, ptu_hours"
+        map attrs
+        text dedupe_group
+        text superseded_by "nullable"
+        text source_adapter
+        int revision
+    }
+
+    %% ---------- L4 Assignment ----------
+    cost_assignment {
+        uuid id PK
+        uuid charge_id FK
+        uuid rating_run_id FK
+        text target_type "person | team | agent | project | workflow | idle_capacity | unattributed"
+        text target_id
+        text consumption_ref "dedupe_group or bucket key"
+        text method "direct | rated | pool_drawdown | proportional | unassigned"
+        numeric basis_qty
+        numeric share
+        numeric assigned_effective_cost
+        text confidence "high | medium | low"
+    }
+    cost_assignment_wide {
+        uuid org_id "OLAP serving fact"
+        date day
+        text invoice_issuer
+        text publisher
+        text tool
+        text model
+        text charge_category
+        text method
+        text person_id
+        text team_id
+        text agent_id
+        numeric billed_cost
+        numeric effective_cost
+        numeric list_cost
+        map attrs
+        int as_of_revision
+    }
+
+    %% ---------- Identity ----------
+    person {
+        uuid id PK
+        uuid org_id FK
+        bytea email_hmac
+        uuid team_id FK
+    }
+    identity {
+        uuid id PK
+        uuid person_id FK "nullable"
+        uuid party_id FK "which vendor"
+        text external_subject "login, email, SSO sub, key id"
+        text kind "user | service_account | shared_key"
+        text evidence "sso | admin_map | email | key_owner"
+        text confidence
+        date valid_from
+        date valid_to
+    }
+
+    %% ---------- Relationships ----------
+    party ||--o{ billing_account : "invoices via"
+    billing_account ||--o{ billing_account : "parent of"
+    billing_account ||--o{ contract : "holds"
+    contract ||--o{ offering : "includes"
+    offering ||--o{ price_component : "priced by"
+    offering ||--o{ credit_lot : "funds"
+    offering ||--o{ entitlement : "assigns seats"
+    person ||--o{ entitlement : "holds seat"
+    party ||--o{ sku : "publishes"
+    sku ||--o{ sku_price : "versioned price"
+    billing_account ||--o{ invoice : "receives"
+    invoice ||--o{ charge : "itemises"
+    billing_account ||--o{ charge : "billed to"
+    sku_price ||--o{ charge : "rated at"
+    credit_lot ||--o{ charge : "drawn by"
+    charge ||--o{ charge : "corrected by"
+    billing_account ||--o{ rating_run : "rated per cycle"
+    rating_run ||--o{ cost_assignment : "produces"
+    charge ||--o{ cost_assignment : "split into"
+    consumption }o--o{ cost_assignment : "explains"
+    identity }o--|| person : "resolves to"
+    party ||--o{ identity : "issues"
+    consumption }o--o| identity : "actor"
+    cost_assignment ||--|| cost_assignment_wide : "denormalised at write"

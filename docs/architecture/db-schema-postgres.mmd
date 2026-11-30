@@ -1,0 +1,263 @@
+---
+title: Peek control plane and financial truth (Postgres / Supabase)
+---
+erDiagram
+    %% ---------- Tenancy and access ----------
+    organizations {
+        uuid id PK
+        text name
+        text residency "us | eu"
+        text kms_mode "peek_managed | byok"
+        text byok_key_arn "nullable"
+        timestamptz created_at
+    }
+    org_members {
+        uuid org_id PK, FK
+        uuid user_id PK, FK "auth.users"
+        text role "owner | admin | analyst | viewer"
+        timestamptz step_up_at "last re-auth"
+        timestamptz created_at
+    }
+    virtual_keys {
+        uuid id PK
+        uuid org_id FK
+        text key_prefix UK "pk_live_xxxx"
+        bytea key_sha256 UK "never the key"
+        uuid team_id FK
+        bool active
+        timestamptz expires_at
+    }
+
+    %% ---------- Connectors and credentials ----------
+    usage_connectors {
+        text id PK
+        uuid org_id FK
+        text provider "anthropic | openai | google | litellm | otel"
+        text provider_family "claude_enterprise | claude_team | anthropic_console | chatgpt_enterprise | chatgpt_business | openai_platform"
+        text entry_point "api | file | otel | gateway"
+        text workspace_external_id
+        uuid credential_id FK "nullable for file"
+        text status "pending | probing | connected | degraded | revoked"
+        jsonb config "no secrets ever"
+        timestamptz last_sync_at
+    }
+    connector_credentials {
+        uuid id PK
+        uuid org_id FK
+        text connector_id FK
+        bytea ciphertext "AES-256-GCM"
+        bytea nonce "96-bit"
+        bytea auth_tag
+        bytea wrapped_dek "KMS GenerateDataKey"
+        text kms_key_arn "Peek CMK or customer BYOK"
+        int key_version
+        jsonb encryption_context "org, connector, credential, provider, version"
+        text fingerprint "prefix + last4"
+        bytea fingerprint_hmac "peppered"
+        text[] granted_scopes
+        timestamptz expires_at
+        uuid rotated_from FK "self"
+        text status "active | rotating | revoked | shredded"
+    }
+    connector_capabilities {
+        uuid id PK
+        text connector_id FK
+        text adapter "anthropic.analytics_cost ..."
+        text status "ok | forbidden | not_enabled | plan_unsupported | limited"
+        int http_status
+        text[] missing_scopes
+        date earliest_available "e.g. 2026-01-01"
+        timestamptz probed_at
+    }
+    sync_runs {
+        uuid id PK
+        text connector_id FK
+        text adapter
+        timestamptz window_start
+        timestamptz window_end
+        timestamptz data_refreshed_at "provider freshness"
+        text status "queued | running | ok | partial | failed"
+        int pages
+        bigint rows_written
+        int revision
+        text error_code
+        timestamptz started_at
+        timestamptz finished_at
+    }
+    sync_cursors {
+        text connector_id PK, FK
+        text adapter PK
+        timestamptz high_watermark
+        text page_token "discard on HTTP 410"
+        timestamptz updated_at
+    }
+    raw_manifest {
+        uuid id PK
+        uuid org_id FK
+        uuid sync_run_id FK "nullable for uploads"
+        text object_key "s3://... KMS-encrypted"
+        text source_ref "endpoint + params + page"
+        text media_type "json | csv | xlsx | pdf"
+        bytea content_sha256 UK
+        bigint bytes
+        timestamptz ingested_at
+        date retain_until
+    }
+
+    %% ---------- Dimensions, identity, rules ----------
+    dimension_registry {
+        uuid id PK
+        uuid org_id FK "null = global"
+        text key UK "per org"
+        text data_type "string | number | bool | date"
+        text source "adapter path | otel attr | gateway tag | rule"
+        bool filterable
+        bool groupable
+        bool pii "hash or drop at ingest"
+        text promoted_column "nullable"
+        text status "active | deprecated"
+    }
+    teams {
+        uuid id PK
+        uuid org_id FK
+        text name UK "per org"
+        uuid parent_team_id FK "self"
+        text cost_centre
+    }
+    persons {
+        uuid id PK
+        uuid org_id FK
+        bytea email_hmac UK "per org"
+        text display_name
+        uuid team_id FK
+        date valid_from "SCD2"
+        date valid_to "SCD2"
+    }
+    identity_map {
+        uuid id PK
+        uuid org_id FK
+        text provider
+        text actor_type "user | api_key | service_account | federated | agent"
+        text actor_external_id
+        uuid person_id FK "nullable"
+        uuid team_id FK "nullable"
+        text match_method "email | admin_mapping | key_owner | rule"
+        text confidence "high | medium | low"
+        date valid_from
+        date valid_to
+    }
+    source_precedence {
+        uuid id PK
+        uuid org_id FK "null = default"
+        text provider
+        text cost_category "seat | usage_credit | api_usage | overage"
+        int rank
+        text source "invoice | cost_api | usage_api | gateway | otel | estimate"
+    }
+    price_book {
+        uuid id PK
+        text provider
+        text model
+        text token_type "input | output | cache_read | cache_write"
+        numeric usd_per_mtok "38,10"
+        date valid_from
+        date valid_to
+    }
+
+    %% ---------- Money: contractual facts ----------
+    billing_records {
+        uuid id PK
+        uuid org_id FK
+        text provider
+        text workspace_external_id
+        text invoice_number
+        text line_type "seat | usage_credit | overage | api | adjustment | tax"
+        date period_start
+        date period_end
+        numeric amount "38,10"
+        char3 currency
+        numeric fx_to_usd
+        uuid raw_manifest_id FK
+        int revision
+    }
+    seat_inventory {
+        uuid id PK
+        uuid org_id FK
+        text provider
+        text plan "team | enterprise | business"
+        text seat_type "standard | premium | chatgpt | codex | automation"
+        int seats
+        numeric unit_price "38,10"
+        char3 currency
+        date period_start
+        date period_end
+        uuid raw_manifest_id FK
+    }
+    allocation_runs {
+        uuid id PK
+        uuid org_id FK
+        uuid billing_record_id FK
+        text rule "proportional_spend"
+        text basis "credits | list_amount | messages | active_days"
+        numeric denominator
+        text calc_version
+        date period_start
+        date period_end
+        timestamptz run_at
+    }
+
+    %% ---------- Reporting and audit ----------
+    report_snapshots {
+        uuid id PK
+        uuid org_id FK
+        text report_type "finops | roi"
+        date period_start
+        date period_end
+        timestamptz as_of "revision cut-off"
+        text calc_version
+        jsonb figures "frozen numbers + metric ids"
+        text[] query_hashes
+        jsonb coverage "per adapter"
+        text status "draft | issued | superseded"
+        uuid approved_by FK
+    }
+    audit_events {
+        bigint seq PK
+        uuid org_id FK
+        uuid actor_user_id "nullable for system"
+        text action "credential.create | credential.decrypt | export ..."
+        text target_type
+        text target_id
+        jsonb detail "no secrets"
+        bytea prev_hash
+        bytea row_hash "sha256 chain"
+        timestamptz at
+    }
+
+    %% ---------- Relationships ----------
+    organizations ||--o{ org_members : "has"
+    organizations ||--o{ virtual_keys : "issues"
+    organizations ||--o{ usage_connectors : "owns"
+    organizations ||--o{ teams : "has"
+    organizations ||--o{ persons : "has"
+    organizations ||--o{ dimension_registry : "defines"
+    organizations ||--o{ billing_records : "billed"
+    organizations ||--o{ seat_inventory : "holds"
+    organizations ||--o{ report_snapshots : "receives"
+    organizations ||--o{ audit_events : "logs"
+    teams ||--o{ teams : "parent of"
+    teams ||--o{ persons : "contains"
+    teams ||--o{ virtual_keys : "scopes"
+    usage_connectors ||--o| connector_credentials : "uses"
+    connector_credentials ||--o| connector_credentials : "rotated from"
+    usage_connectors ||--o{ connector_capabilities : "probed as"
+    usage_connectors ||--o{ sync_runs : "runs"
+    usage_connectors ||--o{ sync_cursors : "tracks"
+    sync_runs ||--o{ raw_manifest : "stores"
+    raw_manifest ||--o{ billing_records : "evidence for"
+    raw_manifest ||--o{ seat_inventory : "evidence for"
+    persons ||--o{ identity_map : "resolves"
+    teams ||--o{ identity_map : "owns"
+    organizations ||--o{ source_precedence : "overrides"
+    billing_records ||--o{ allocation_runs : "allocated by"
+    org_members ||--o{ report_snapshots : "approves"
