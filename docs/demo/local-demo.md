@@ -1,0 +1,79 @@
+# Local demo: S3 file-first pilot
+
+This runs the whole pilot on your machine: local Supabase (Docker via OrbStack), the `pilot-import` edge function, and the web app. Every file is made up (`src/test/fixtures/pilot/`).
+
+## 1. Start Supabase
+Needs the Supabase CLI and a running Docker engine (OrbStack is fine).
+
+```bash
+supabase start
+```
+
+```bash
+supabase db reset
+```
+
+`db reset` applies every migration and then `supabase/seed.sql`, which creates:
+- the demo sign-in below
+- the org **Acme (pilot demo)**, with the demo user as owner
+- the seven-person people list
+- no invoices or usage: the October 2026 pilot period starts empty
+
+## 2. Serve the edge function
+In a second terminal:
+
+```bash
+supabase functions serve pilot-import
+```
+
+## 3. Point the app at local Supabase
+`supabase status` prints the local API URL and anon key. Put them in `.env.local` (git-ignored):
+
+```
+NEXT_PUBLIC_SUPABASE_URL=http://127.0.0.1:54321
+NEXT_PUBLIC_SUPABASE_ANON_KEY=<anon key from supabase status>
+```
+
+```bash
+npm run dev
+```
+
+## 4. Sign in
+Use the app's own login form:
+
+| | |
+|---|---|
+| Email | `demo.owner@acme.test` |
+| Password | `peek-demo-pilot` |
+
+This account exists only in the local seed. Never create it on a hosted project.
+
+## 5. Upload the fixtures, invoices first
+Open **Pilot → Pilot Import**, pick each source type and upload, in this order:
+
+1. **Invoices:** `invoices_2026-10.csv`. Two invoices, Anthropic 1,290.00 and OpenAI 100.00.
+2. **Seat inventory:** `seat_inventory_2026-10.csv`. Nine seats. The `.xlsx` version only has two rows, and shows that spreadsheets load too.
+3. **Claude Team spend:** `claude_team_spend_2026-10.csv`. One user (`contractor@other.test`) is not in the people list and shows up under *Unmatched identities*.
+4. **ChatGPT workspace:** `chatgpt_workspace_users_2026-10.csv`.
+
+Things worth trying:
+- Upload a usage file before the invoices: it is refused ("load … invoices first").
+- Upload the same file twice: it comes back as `duplicate`.
+- Upload a file under the wrong source type: you get the header and schema errors.
+
+## 6. Build the report
+Open **Pilot → Pilot Report** and click **Run**. The defaults are period 2026-10-01 to 2026-10-31, and 400 tickets resolved for the whole org. You should see:
+- **Totals:** invoice total 1,390.00, and charges 1,390.00, which match to the cent.
+- **Unassigned:** 12.2%, made of 140.00 of tax plus the unmatched contractor's share of the Claude seats.
+- **Conservation checks:** all three pass.
+- **Breakdowns:** by vendor, by model maker, by team (Platform 1,000, Engineering 170, Sales 50) and by tool.
+- **Idle seats:** Carol on both tools, Erin on Claude, and Gina on ChatGPT (an explicit zero). Dave isn't listed, because his usage row has no token counts, which means unknown rather than zero.
+- **Unit metric:** marginal 2.50 per ticket, fully loaded 3.475 per ticket.
+
+Each run stores a new immutable snapshot. Pick an older one from the dropdown at the top right. Members who aren't owners or admins can view snapshots but can't run them.
+
+## Start again
+
+```bash
+supabase db reset
+```

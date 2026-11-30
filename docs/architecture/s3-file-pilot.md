@@ -82,6 +82,11 @@ The report refuses periods with more than one currency, because S3 has no FX.
 5. Run `select run_assignment_v0('<org>', '2026-10-01', '2026-10-31');`
 6. Run `select build_pilot_report('<org>', '2026-10-01', '2026-10-31', '<run_id>', 'tickets resolved', 400, null);`
 
+## Demo pages
+- **Pilot Import** (owners and admins) uploads files through `pilot-import` and lists loaded files and unmatched identities.
+- **Pilot Report** (every member) runs assignment and the report, and shows `pilot_conservation_check` pass or fail per invariant. The money shown always comes from the snapshot; the browser never adds amounts.
+- See `docs/demo/local-demo.md`.
+
 ## Also in this change
 - The demo seeding in `StateContext.tsx` and the Settings "Reset Simulation Data" action are removed. S1's owner-only `requests_delete` policy is dropped.
 - The browser-side `AIUsageNormalizer.parseCSVImport` is removed.
