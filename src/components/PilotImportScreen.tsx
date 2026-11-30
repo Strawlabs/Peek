@@ -100,7 +100,8 @@ export const PilotImportScreen: React.FC = () => {
   };
 
   const rowsWithErrors = new Set((result?.errors ?? []).filter((i) => i.row).map((i) => i.row)).size;
-  const accepted = result?.status === 'loaded' || result?.status === 'duplicate';
+  const duplicate = result?.status === 'duplicate';
+  const accepted = result?.status === 'loaded' || duplicate;
 
   return (
     <div className="space-y-6">
@@ -162,9 +163,16 @@ export const PilotImportScreen: React.FC = () => {
             {result.schema_version && <span className="text-xs font-mono text-outline">{result.schema_version}</span>}
           </div>
           {result.error && <p className="text-body-sm text-rose-300">{result.error}</p>}
+          {duplicate && (
+            <p className="text-body-sm text-on-surface-variant">
+              This exact file was loaded before, so nothing was added. Changed data needs a new export.
+            </p>
+          )}
           <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
             <Stat label="Rows read" value={result.row_count ?? '—'} />
-            <Stat label="Rows accepted" value={accepted ? result.row_count ?? 0 : 0} />
+            {duplicate
+              ? <Stat label="Rows loaded" value="0 (already loaded)" />
+              : <Stat label="Rows accepted" value={accepted ? result.row_count ?? 0 : 0} />}
             <Stat label="Rows with errors" value={rowsWithErrors} />
             {SUMMARY_KEYS.filter((k) => typeof result[k] === 'number' && result[k] !== 0).map((k) => (
               <Stat key={k} label={k.replace(/_/g, ' ')} value={result[k] as number} />
