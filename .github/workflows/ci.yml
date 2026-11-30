@@ -72,7 +72,8 @@ jobs:
       - name: Setup Supabase CLI
         uses: supabase/setup-cli@v1
         with:
-          version: latest
+          # Pinned: resolving 'latest' calls the GitHub API and can hit its rate limit.
+          version: 2.113.0
 
       - name: Validate supabase/config.toml
         run: |
@@ -126,7 +127,8 @@ jobs:
       - name: Setup Supabase CLI
         uses: supabase/setup-cli@v1
         with:
-          version: latest
+          # Pinned: resolving 'latest' calls the GitHub API and can hit its rate limit.
+          version: 2.113.0
 
       - name: Start database and apply migrations
         run: supabase db start
