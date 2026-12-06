@@ -62,6 +62,9 @@ CREATE TABLE public.actor_attribution (
   actor_kind            text          CHECK (actor_kind IN ('user', 'api_key', 'service_account', 'workload_identity')),
   model                 text,
   product               text,
+  -- Peek offering (api, claude_app), derived from product as on usage_fact;
+  -- seat-fee assignment reads it (section 7).
+  tool                  text,
   workspace_external_id text,
   api_key_external_id   text,
   input_tokens          bigint        CHECK (input_tokens >= 0),
@@ -168,6 +171,7 @@ INSERT INTO public.dimension_storage (dimension_key, dimension_version, grain, l
   ('principal', 1, 'actor_attribution', 'column:principal_id'),
   ('provider_model', 1, 'actor_attribution', 'column:model'),
   ('product', 1, 'actor_attribution', 'column:product'),
+  ('tool', 1, 'actor_attribution', 'column:tool'),
   ('connector_id', 1, 'actor_attribution', 'column:connector_id'),
   ('anthropic.workspace_id', 1, 'actor_attribution', 'column:workspace_external_id'),
   ('anthropic.api_key_id', 1, 'actor_attribution', 'column:api_key_external_id'),
@@ -207,6 +211,7 @@ INSERT INTO public.dimension_mapping (source_kind, mapping_version, source_path,
   ('anthropic_actor_attribution', 3, 'group.actor.deleted', 'anthropic.actor_deleted', 1, 'identity',               '2026-12-06'),
   ('anthropic_actor_attribution', 3, 'group.model',         'provider_model',          1, 'identity',               '2026-12-06'),
   ('anthropic_actor_attribution', 3, 'group.product',       'product',                 1, 'identity',               '2026-12-06'),
+  ('anthropic_actor_attribution', 3, 'group.product',       'tool',                    1, 'derive(tool_for_product)', '2026-12-06'),
   ('anthropic_actor_attribution', 3, 'group.workspace_id',  'anthropic.workspace_id',  1, 'identity',               '2026-12-06'),
   ('anthropic_actor_attribution', 3, 'group.api_key_id',    'anthropic.api_key_id',    1, 'identity',               '2026-12-06');
 INSERT INTO public.measure_mapping (source_kind, mapping_version, source_path, measure_key, transform, effective_from)
@@ -568,13 +573,13 @@ BEGIN
       n_attr_new := n_attr_new + 1;
     END IF;
     INSERT INTO public.actor_attribution (
-      org_id, id, connector_id, provider_account_id, raw_id, usage_date, principal_id, actor_kind, model, product,
+      org_id, id, connector_id, provider_account_id, raw_id, usage_date, principal_id, actor_kind, model, product, tool,
       workspace_external_id, api_key_external_id, input_tokens, output_tokens, cache_read_tokens,
       cache_write_5m_tokens, cache_write_1h_tokens, web_search_requests, requests, amount, list_amount, currency,
       attrs, mapping_version, dedupe_key, content_hash, revision)
     VALUES (
       p_org_id, v_new_id, p_connector_id, v_account, v_raw, (c ->> 'usage_date')::date, v_ident, nullif(c ->> 'actor_kind', ''),
-      nullif(c ->> 'model', ''), nullif(c ->> 'product', ''), nullif(c -> 'attrs' ->> 'workspace_id', ''),
+      nullif(c ->> 'model', ''), nullif(c ->> 'product', ''), nullif(c ->> 'tool', ''), nullif(c -> 'attrs' ->> 'workspace_id', ''),
       nullif(c -> 'attrs' ->> 'api_key_id', ''), (c ->> 'input_tokens')::bigint, (c ->> 'output_tokens')::bigint,
       (c ->> 'cache_read_tokens')::bigint, (c ->> 'cache_write_5m_tokens')::bigint, (c ->> 'cache_write_1h_tokens')::bigint,
       (c ->> 'web_search_requests')::bigint, (c ->> 'requests')::bigint,
@@ -624,5 +629,173 @@ BEGIN
                        'period_end', m ->> 'period_end') || v_summary);
 
   RETURN jsonb_build_object('status', 'loaded', 'sync_id', v_sync, 'raw_id', v_raw) || v_summary;
+END;
+$$;
+
+-- ---------------------------------------------------------------------------
+-- 7. Seat-fee assignment reads per-person usage from the actor pull
+--
+--    Assignment v0.1 split a seat fee by each person's usage on consumption.
+--    From mapping version 3 the Anthropic primary pull has no actor, so its
+--    rows name no person and a whole seat fee fell to "unassigned". v0.2 reads
+--    the usage basis from seat_usage_basis():
+--      * consumption rows of the tool, as before (spend exports, ChatGPT, ...)
+--      * except v3 primary Anthropic rows for a provider account and day that
+--        the actor pull covered; those days come from actor_attribution
+--        instead (input + output tokens, the same basis as consumed_quantity)
+--    so the same tokens are never counted twice. Days the actor pull did not
+--    cover keep the primary rows, which stay unassigned (no person).
+--    actor_attribution is still not money: it only weights the split.
+-- ---------------------------------------------------------------------------
+CREATE FUNCTION public.seat_usage_basis(p_org_id text, p_tool text, p_vendor uuid, p_from date, p_to date)
+RETURNS TABLE (principal_id uuid, unit text, qty numeric)
+LANGUAGE sql STABLE
+SET search_path = ''
+AS $$
+  SELECT co.identity_id, co.consumed_unit, co.consumed_quantity
+  FROM public.consumption co
+  WHERE co.org_id = p_org_id AND co.superseded_by IS NULL
+    AND co.tool = p_tool AND co.vendor_party_id = p_vendor
+    AND co.usage_date BETWEEN p_from AND p_to
+    AND co.consumed_quantity > 0
+    AND NOT (co.source_kind = 'anthropic_analytics_api' AND co.mapping_version >= 3
+             AND EXISTS (SELECT 1 FROM public.actor_attribution aa
+                         WHERE aa.org_id = co.org_id AND aa.provider_account_id = co.provider_account_id
+                           AND aa.usage_date = co.usage_date AND aa.superseded_by IS NULL))
+  UNION ALL
+  SELECT aa.principal_id, 'tokens', (aa.input_tokens + aa.output_tokens)::numeric
+  FROM public.actor_attribution aa
+  JOIN public.connector cn ON cn.org_id = aa.org_id AND cn.id = aa.connector_id
+  JOIN public.party pv ON pv.org_id = aa.org_id AND pv.id = p_vendor AND lower(pv.name) = cn.provider
+  WHERE aa.org_id = p_org_id AND aa.superseded_by IS NULL
+    AND aa.tool = p_tool
+    AND aa.usage_date BETWEEN p_from AND p_to
+    AND aa.input_tokens + aa.output_tokens > 0;
+$$;
+REVOKE ALL ON FUNCTION public.seat_usage_basis(text, text, uuid, date, date) FROM PUBLIC;
+
+CREATE OR REPLACE FUNCTION public.run_assignment_v0(p_org_id text, p_period_start date, p_period_end date)
+RETURNS uuid
+LANGUAGE plpgsql SECURITY DEFINER
+SET search_path = ''
+AS $$
+DECLARE
+  c_version CONSTANT text := 'assign-v0.2';
+  v_run    uuid := gen_random_uuid();
+  ch       record;
+  v_person uuid;
+  v_team   text;
+  v_units  integer;
+  v_total_qty numeric;
+  v_scale  integer;
+  v_reason text;
+  n_charges integer := 0;
+BEGIN
+  IF NOT public.has_org_role(p_org_id, ARRAY['owner', 'admin']) THEN
+    RAISE EXCEPTION 'only an owner or admin can run assignment' USING ERRCODE = '42501';
+  END IF;
+  IF p_period_end < p_period_start THEN
+    RAISE EXCEPTION 'period end is before period start' USING ERRCODE = '22023';
+  END IF;
+
+  FOR ch IN
+    SELECT c.*, pc.type AS pc_type, o.tool AS offering_tool
+    FROM public.charge c
+    JOIN public.invoice i ON i.org_id = c.org_id AND i.id = c.invoice_id
+    LEFT JOIN public.price_component pc ON pc.org_id = c.org_id AND pc.id = c.price_component_id
+    LEFT JOIN public.offering o ON o.org_id = c.org_id AND o.id = c.offering_id
+    WHERE c.org_id = p_org_id AND i.billing_period_start BETWEEN p_period_start AND p_period_end
+    ORDER BY c.id
+  LOOP
+    n_charges := n_charges + 1;
+    v_reason := NULL;
+
+    -- 1. direct
+    v_person := NULL; v_team := NULL;
+    IF ch.owner_email IS NOT NULL THEN
+      SELECT id, team INTO v_person, v_team FROM public.person WHERE org_id = p_org_id AND email = ch.owner_email;
+    END IF;
+    IF v_person IS NOT NULL THEN
+      INSERT INTO public.cost_assignment (org_id, run_id, calc_version, charge_id, method, target_type, person_id, team,
+                                          share, assigned_cost, currency, confidence, reason)
+      VALUES (p_org_id, v_run, c_version, ch.id, 'direct', 'person', v_person, v_team,
+              1, ch.effective_cost, ch.billing_currency, 'high', 'invoice line names the owner');
+      CONTINUE;
+    ELSIF ch.owner_team IS NOT NULL THEN
+      INSERT INTO public.cost_assignment (org_id, run_id, calc_version, charge_id, method, target_type, team,
+                                          share, assigned_cost, currency, confidence, reason)
+      VALUES (p_org_id, v_run, c_version, ch.id, 'direct', 'team', ch.owner_team,
+              1, ch.effective_cost, ch.billing_currency, 'high', 'invoice line names the team');
+      CONTINUE;
+    ELSIF ch.owner_email IS NOT NULL THEN
+      v_reason := 'owner ' || ch.owner_email || ' is not a known person';
+    END IF;
+
+    -- 2. proportional seat fees
+    IF v_reason IS NULL AND ch.pc_type = 'seat_fee' AND ch.offering_tool IS NOT NULL THEN
+      SELECT count(DISTINCT b.unit), coalesce(sum(b.qty), 0)
+        INTO v_units, v_total_qty
+      FROM public.seat_usage_basis(p_org_id, ch.offering_tool, ch.invoice_issuer_party_id,
+                                   ch.charge_period_start, ch.charge_period_end) b;
+
+      IF v_units > 1 THEN
+        v_reason := 'usage for ' || ch.offering_tool || ' is reported in more than one unit';
+      ELSIF v_total_qty = 0 THEN
+        v_reason := 'no usage of ' || ch.offering_tool || ' in the charge period';
+      ELSE
+        v_scale := greatest(2, scale(ch.effective_cost));
+        INSERT INTO public.cost_assignment (org_id, run_id, calc_version, charge_id, method, target_type, person_id,
+                                            team, basis_qty, basis_unit, share, assigned_cost, currency, confidence, reason)
+        WITH basis AS (
+          SELECT p.id AS person_id, p.team, u.unit, sum(u.qty) AS qty
+          FROM public.seat_usage_basis(p_org_id, ch.offering_tool, ch.invoice_issuer_party_id,
+                                       ch.charge_period_start, ch.charge_period_end) u
+          LEFT JOIN public.principal pr ON pr.org_id = p_org_id AND pr.id = u.principal_id
+          LEFT JOIN public.person p ON p.org_id = pr.org_id AND p.id = pr.person_id
+          GROUP BY p.id, p.team, u.unit
+        ), split AS (
+          SELECT b.*,
+                 abs(ch.effective_cost) * power(10::numeric, v_scale) * b.qty / v_total_qty AS exact
+          FROM basis b
+        ), floored AS (
+          SELECT s.*, floor(s.exact) AS base, s.exact - floor(s.exact) AS frac FROM split s
+        ), ranked AS (
+          SELECT f.*,
+                 row_number() OVER (ORDER BY f.frac DESC, f.person_id::text NULLS LAST) AS rk,
+                 abs(ch.effective_cost) * power(10::numeric, v_scale) - sum(f.base) OVER () AS remainder
+          FROM floored f
+        )
+        SELECT p_org_id, v_run, c_version, ch.id,
+               CASE WHEN r.person_id IS NULL THEN 'unassigned' ELSE 'proportional' END,
+               CASE WHEN r.person_id IS NULL THEN 'unattributed' ELSE 'person' END,
+               r.person_id, r.team, r.qty, r.unit, round(r.qty / v_total_qty, 6),
+               round(sign(ch.effective_cost) * (r.base + CASE WHEN r.rk <= r.remainder THEN 1 ELSE 0 END)
+                       / power(10::numeric, v_scale), v_scale),
+               ch.billing_currency,
+               CASE WHEN r.person_id IS NULL THEN 'low' ELSE 'medium' END,
+               CASE WHEN r.person_id IS NULL THEN 'share of usage by identities not matched to a person'
+                    ELSE 'seat fee split by share of ' || r.unit END
+        FROM ranked r;
+        CONTINUE;
+      END IF;
+    END IF;
+
+    -- 3. unassigned
+    INSERT INTO public.cost_assignment (org_id, run_id, calc_version, charge_id, method, target_type,
+                                        share, assigned_cost, currency, confidence, reason)
+    VALUES (p_org_id, v_run, c_version, ch.id, 'unassigned', 'unattributed',
+            1, ch.effective_cost, ch.billing_currency, 'low',
+            coalesce(v_reason, 'no owner on the invoice line and no v0 rule for this charge'));
+  END LOOP;
+
+  -- Fail fast; the deferred trigger checks again at commit.
+  FOR ch IN SELECT DISTINCT charge_id FROM public.cost_assignment WHERE org_id = p_org_id AND run_id = v_run LOOP
+    PERFORM public.assert_charge_assigned(p_org_id, ch.charge_id, v_run);
+  END LOOP;
+
+  PERFORM public.append_audit_event(p_org_id, 'pilot.assignment_run', 'cost_assignment', v_run::text,
+    jsonb_build_object('calc_version', c_version, 'period_start', p_period_start,
+                       'period_end', p_period_end, 'charges', n_charges));
+  RETURN v_run;
 END;
 $$;
