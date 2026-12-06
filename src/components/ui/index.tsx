@@ -97,7 +97,7 @@ export const Metric: React.FC<{
   <div className={`min-w-0 ${className}`}>
     <div className="text-label-md text-on-surface-variant">{label}</div>
     <div className="mt-1 flex items-end justify-between gap-3">
-      <div className={`num font-semibold tracking-tight text-on-surface truncate ${size === 'lg' ? 'text-[2rem] leading-10' : 'text-[1.375rem] leading-8'}`}>
+      <div className={`num font-semibold tracking-tight text-on-surface ${size === 'lg' ? 'text-[1.75rem] leading-9 xl:text-[2rem] xl:leading-10 [overflow-wrap:anywhere]' : 'truncate text-[1.375rem] leading-8'}`}>
         {value}
       </div>
       {spark && spark.length > 1 && <Sparkline values={spark} label={`${label} trend`} />}

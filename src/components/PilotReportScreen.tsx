@@ -2,11 +2,14 @@ import React, { useEffect, useState } from 'react';
 import { useAppState } from '../context/StateContext';
 import { supabase } from '../lib/supabase';
 import { canAdminister } from '../lib/security';
+import { ChevronDown, CircleCheck, CircleX, FileCheck2, Play, RefreshCw, Scale } from 'lucide-react';
+import { formatDate, formatMoney, formatPct, formatPeriod, type Money } from '../lib/format';
+import { BarList, EmptyState, InlineAlert, LoadingRows, Meter, Metric, PageHeader, Panel, ShareBar, StatusBadge, type BarRow } from './ui';
+import { btn, fieldLabel, input, table } from './ui/styles';
 
 // S3 pilot report. Every figure is computed in Postgres (build_pilot_report,
 // pilot_conservation_check); this screen only displays the stored snapshot.
 
-type Money = number | string;
 interface PilotReport {
   period: { start: string; end: string };
   run_id: string;
@@ -42,7 +45,6 @@ const INVARIANT_LABELS: Record<string, string> = {
   run_covers_every_charge: 'The assignment run covers every charge in the period',
 };
 
-const pct = (v: Money | null | undefined) => (v === null || v === undefined ? '—' : `${(Number(v) * 100).toFixed(1)}%`);
 
 export const PilotReportScreen: React.FC = () => {
   const { currentOrganization, currentMemberRole } = useAppState();
@@ -59,6 +61,7 @@ export const PilotReportScreen: React.FC = () => {
   const [checks, setChecks] = useState<{ snapshotId: string; checks: Check[] } | null>(null);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
+  const [loaded, setLoaded] = useState(false);
 
   const [version, setVersion] = useState<{ n: number; selectId?: string }>({ n: 0 });
 
@@ -70,6 +73,7 @@ export const PilotReportScreen: React.FC = () => {
         .eq('org_id', orgId).order('created_at', { ascending: false }).limit(20)
         .then(({ data, error }) => {
           if (!live) return;
+          setLoaded(true);
           if (error) { setMessage(error.message); return; }
           const rows = (data ?? []) as Snapshot[];
           setSnapshots(rows);
@@ -112,192 +116,271 @@ export const PilotReportScreen: React.FC = () => {
     setBusy(false);
   };
 
-  const money = (v: Money | null | undefined) =>
-    v === null || v === undefined ? '—'
-      : Number(v).toLocaleString(undefined, { style: 'currency', currency: report?.currency ?? 'USD', minimumFractionDigits: 2, maximumFractionDigits: 4 });
+  const money = (v: Money | null | undefined) => formatMoney(v, report?.currency ?? 'USD');
 
   return (
     <div className="space-y-6">
-      <header className="mb-8 flex flex-col md:flex-row justify-between items-start md:items-end gap-4">
-        <div>
-          <nav className="flex items-center gap-2 text-body-sm text-on-surface-variant mb-2">
-            <span>Pilot</span>
-            <span className="material-symbols-outlined text-[14px]">chevron_right</span>
-            <span className="text-primary font-bold">Report</span>
-          </nav>
-          <h2 className="font-headline-lg text-headline-lg text-on-surface">Pilot Report</h2>
-          <p className="font-body-md text-body-md text-on-surface-variant mt-1">
-            Spend reconciled to invoices, assigned to teams and tools, with every number from a stored snapshot.
-          </p>
-        </div>
-        {snapshots.length > 0 && (
-          <select
-            value={selected ?? ''}
-            onChange={(e) => setSelected(e.target.value)}
-            className="bg-surface-container border border-outline-variant rounded-lg px-3 py-2 text-body-sm text-on-surface"
-          >
-            {snapshots.map((s) => (
-              <option key={s.id} value={s.id}>
-                {s.period_start} → {s.period_end} · {new Date(s.created_at).toLocaleString()}
-              </option>
-            ))}
-          </select>
+      <PageHeader
+        eyebrow="Pilot"
+        title="Pilot report"
+        description="Spend reconciled to invoices, then assigned to teams and tools. Every figure comes from a stored snapshot computed in the ledger."
+        actions={snapshots.length > 0 && (
+          <label className="flex items-center gap-2 text-label-md text-on-surface-variant">
+            <span className="hidden sm:inline">Snapshot</span>
+            <select value={selected ?? ''} onChange={(e) => setSelected(e.target.value)} className={`${input} w-auto max-w-[19rem] pr-8`}>
+              {snapshots.map((s) => (
+                <option key={s.id} value={s.id}>
+                  {formatPeriod(s.period_start, s.period_end)} · built {formatDate(s.created_at, true)}
+                </option>
+              ))}
+            </select>
+          </label>
         )}
-      </header>
+      />
+
+      {message && <InlineAlert tone="negative" title="Something went wrong">{message}</InlineAlert>}
 
       {canRun && (
-        <section className="glass-card rounded-xl p-6 space-y-4">
-          <h3 className="font-headline-sm text-headline-sm text-on-surface">Run assignment v0 and build a snapshot</h3>
-          <div className="grid grid-cols-2 md:grid-cols-6 gap-3">
-            <Field label="Period start"><input type="date" value={start} onChange={(e) => setStart(e.target.value)} className={inputCls} /></Field>
-            <Field label="Period end"><input type="date" value={end} onChange={(e) => setEnd(e.target.value)} className={inputCls} /></Field>
-            <Field label="Business unit"><input value={unitName} onChange={(e) => setUnitName(e.target.value)} className={inputCls} /></Field>
-            <Field label="Units in period"><input type="number" min="0" value={unitCount} onChange={(e) => setUnitCount(e.target.value)} className={inputCls} /></Field>
-            <Field label="Team (blank = org)"><input value={unitTeam} onChange={(e) => setUnitTeam(e.target.value)} className={inputCls} /></Field>
+        <details open={loaded && !report} className="group rounded-xl border border-outline-variant bg-surface-container">
+          <summary className="flex cursor-pointer list-none items-center justify-between gap-3 rounded-xl px-5 py-3.5 [&::-webkit-details-marker]:hidden">
+            <span className="flex items-center gap-2.5">
+              <Play aria-hidden className="size-4 text-primary" />
+              <span className="text-headline-sm font-semibold text-on-surface">Build a snapshot</span>
+              <span className="hidden text-body-sm text-on-surface-variant sm:inline">Run assignment v0 for a period and store the report</span>
+            </span>
+            <ChevronDown aria-hidden className="size-4 text-outline transition-transform group-open:rotate-180" />
+          </summary>
+          <div className="grid grid-cols-2 gap-3 border-t border-outline-variant px-5 py-4 md:grid-cols-6">
+            <Field label="Period start"><input type="date" value={start} onChange={(e) => setStart(e.target.value)} className={input} /></Field>
+            <Field label="Period end"><input type="date" value={end} onChange={(e) => setEnd(e.target.value)} className={input} /></Field>
+            <Field label="Business unit"><input value={unitName} onChange={(e) => setUnitName(e.target.value)} className={input} /></Field>
+            <Field label="Units in period"><input type="number" min="0" value={unitCount} onChange={(e) => setUnitCount(e.target.value)} className={`${input} num`} /></Field>
+            <Field label="Team (blank = org)"><input value={unitTeam} onChange={(e) => setUnitTeam(e.target.value)} className={input} /></Field>
             <div className="flex items-end">
-              <button
-                onClick={runAndBuild}
-                disabled={busy || !orgId}
-                className="w-full flex items-center justify-center gap-2 bg-primary text-on-primary px-4 py-2 rounded-lg font-label-md text-label-md hover:opacity-90 disabled:opacity-50 transition-all"
-              >
-                <span className="material-symbols-outlined text-[18px]">play_arrow</span>
+              <button onClick={runAndBuild} disabled={busy || !orgId} className={`${btn.primary} w-full`}>
+                {busy ? <RefreshCw aria-hidden className="size-4 animate-spin" /> : <Play aria-hidden className="size-4" />}
                 {busy ? 'Running…' : 'Run'}
               </button>
             </div>
           </div>
-        </section>
+        </details>
       )}
 
-      {message && <div className="p-3 rounded-lg text-body-sm bg-rose-950/80 border border-rose-700/50 text-rose-300">{message}</div>}
-
-      {!report ? (
-        <section className="glass-card rounded-xl p-6 text-body-md text-on-surface-variant">
-          No report yet. {canRun ? 'Load the files on Pilot Import, then run the period above.' : 'Ask an owner or admin to build one.'}
-        </section>
+      {!loaded ? (
+        <Panel><LoadingRows rows={4} label="Loading report" /></Panel>
+      ) : !report ? (
+        <Panel>
+          <EmptyState icon={FileCheck2} title="No report yet">
+            {canRun ? 'Load the files on Import files, then build a snapshot for the period above.' : 'Ask an owner or admin to build one.'}
+          </EmptyState>
+        </Panel>
       ) : (
-        <>
-          <section className="grid grid-cols-1 md:grid-cols-4 gap-4">
-            <Kpi label="Invoice total" value={money(report.totals.invoice_total)} />
-            <Kpi label="Charges (billed)" value={money(report.totals.billed_cost)} ok={report.gate.reconciled_to_the_cent} okText="Matches invoices to the cent" badText="Does not match invoices" />
-            <Kpi label="Unassigned share" value={pct(report.unassigned.share)} ok={report.gate.unassigned_share_at_most_20pct} okText={`${money(report.unassigned.cost)} · gate ≤ 20%`} badText={`${money(report.unassigned.cost)} · above 20%`} />
-            <Kpi label="Spend with usage data" value={pct(report.coverage.spend_with_usage_data_share)} okText={`${report.coverage.identities_matched}/${report.coverage.identities_seen} identities matched`} />
-          </section>
-
-          <section className="glass-card rounded-xl p-6 space-y-3">
-            <h3 className="font-headline-sm text-headline-sm text-on-surface">Conservation checks</h3>
-            {visibleChecks.map((c) => (
-              <div key={c.invariant} className="flex items-start justify-between gap-4 border-t border-outline-variant/30 pt-2">
-                <div>
-                  <div className="text-body-sm text-on-surface">{INVARIANT_LABELS[c.invariant] ?? c.invariant}</div>
-                  <div className="text-xs text-on-surface-variant">{c.checked} checked{c.failures.length ? ` · ${c.failures.length} failing` : ''}</div>
-                </div>
-                <span className={`px-2 py-0.5 rounded text-[11px] font-extrabold border ${c.pass ? 'text-emerald-400 border-emerald-700/50 bg-emerald-950/40' : 'text-rose-400 border-rose-700/50 bg-rose-950/40'}`}>
-                  {c.pass ? 'PASS' : 'FAIL'}
-                </span>
-              </div>
-            ))}
-          </section>
-
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-            <Breakdown title="By vendor (invoice issuer)" rows={report.by_vendor.map((r) => [r.vendor, r.cost])} money={money} />
-            <Breakdown title="By model maker (publisher)" rows={report.by_model_maker.map((r) => [r.publisher, r.cost])} money={money} />
-            <Breakdown title="By team" rows={report.by_team.map((r) => [r.team, r.cost])} money={money} />
-            <Breakdown title="By tool" rows={report.by_tool.map((r) => [r.tool, r.cost])} money={money} />
-          </div>
-
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-            <section className="glass-card rounded-xl p-6 space-y-3">
-              <h3 className="font-headline-sm text-headline-sm text-on-surface">Unit metric</h3>
-              {report.unit_metric ? (
-                <>
-                  <p className="text-body-sm text-on-surface-variant">
-                    {Number(report.unit_metric.count).toLocaleString()} {report.unit_metric.unit} · scope: {report.unit_metric.scope}
-                  </p>
-                  <div className="grid grid-cols-2 gap-3">
-                    <Kpi label="Marginal per unit" value={money(report.unit_metric.marginal_per_unit)} okText={`usage charges ${money(report.unit_metric.marginal_cost)}`} />
-                    <Kpi label="Fully loaded per unit" value={money(report.unit_metric.fully_loaded_per_unit)} okText={`all charges ${money(report.unit_metric.fully_loaded_cost)}`} />
-                  </div>
-                </>
-              ) : (
-                <p className="text-body-sm text-on-surface-variant">No business unit was given for this snapshot.</p>
-              )}
-            </section>
-
-            <section className="glass-card rounded-xl p-6 space-y-3">
-              <h3 className="font-headline-sm text-headline-sm text-on-surface">Idle seats</h3>
-              {report.idle_seats.length === 0 ? (
-                <p className="text-body-sm text-emerald-400">No idle seats in this period.</p>
-              ) : (
-                <table className="w-full text-body-sm">
-                  <thead className="text-xs uppercase text-outline">
-                    <tr><th className="text-left py-2">Person</th><th className="text-left">Tool</th><th className="text-right">Seat rate</th><th className="text-right">Status</th></tr>
-                  </thead>
-                  <tbody>
-                    {report.idle_seats.map((s) => (
-                      <tr key={`${s.email}-${s.tool}`} className="border-t border-outline-variant/30">
-                        <td className="py-2 text-on-surface">{s.email}<span className="text-on-surface-variant"> · {s.team ?? 'no team'}</span></td>
-                        <td className="text-on-surface-variant">{s.tool} {s.plan}</td>
-                        <td className="text-right text-on-surface">{money(s.seat_rate)}</td>
-                        <td className={`text-right font-bold ${s.status === 'idle' ? 'text-amber-400' : 'text-outline'}`}>{s.status === 'idle' ? 'idle' : 'no usage data'}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              )}
-              {report.coverage.unmatched_identities.length > 0 && (
-                <p className="text-xs text-on-surface-variant">
-                  Unmatched identities: {report.coverage.unmatched_identities.map((u) => `${u.subject} (${u.vendor})`).join(', ')}
-                </p>
-              )}
-            </section>
-          </div>
-
-          <p className="text-xs text-outline font-mono">
-            snapshot {snapshot?.id} · run {report.run_id} · {report.calc_version} · {report.currency}
-          </p>
-        </>
+        <ReportBody report={report} snapshot={snapshot!} checks={visibleChecks} checksLoaded={!!checks && checks.snapshotId === snapshot?.id} money={money} />
       )}
     </div>
   );
 };
 
-const inputCls = 'w-full bg-surface-container border border-outline-variant rounded-lg px-3 py-2 text-body-sm text-on-surface focus:outline-none focus:border-primary';
+/* ── Report body ─────────────────────────────────────────────── */
+
+const ReportBody: React.FC<{
+  report: PilotReport;
+  snapshot: Snapshot;
+  checks: Check[];
+  checksLoaded: boolean;
+  money: (v: Money | null | undefined) => string;
+}> = ({ report, snapshot, checks, checksLoaded, money }) => {
+  const reconciled = report.gate.reconciled_to_the_cent;
+  const underGate = report.gate.unassigned_share_at_most_20pct;
+  const gatePassed = reconciled && underGate;
+  // Display-only: the gap between the two backend totals, rounded to the shown precision.
+  const difference = Math.round((Number(report.totals.invoice_total) - Number(report.totals.billed_cost)) * 10000) / 10000;
+  const unassignedShare = Number(report.unassigned.share ?? 0);
+  const headroomPts = (GATE - unassignedShare) * 100;
+  const checksPassed = checks.filter((c) => c.pass).length;
+  const idle = report.idle_seats.filter((s) => s.status === 'idle').length;
+  const rows = (list: [string, Money][]): BarRow[] =>
+    list.map(([name, v]) => ({ name, value: Number(v), display: money(v), tone: name === 'Unassigned' ? 'warning' : name === 'Not stated' || name === 'unspecified' ? 'muted' : undefined }));
+
+  return (
+    <>
+      {/* Hero: the reconciliation story */}
+      <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
+        <Panel
+          className="lg:col-span-2"
+          title="Reconciliation"
+          description={`${formatPeriod(report.period.start, report.period.end)} · ${report.currency}`}
+          actions={reconciled
+            ? <StatusBadge tone="positive">Reconciled to the cent</StatusBadge>
+            : <StatusBadge tone="negative">Does not match invoices</StatusBadge>}
+        >
+          <div className="grid grid-cols-1 items-end gap-x-6 gap-y-4 sm:grid-cols-3 xl:grid-cols-[1fr_auto_1fr_auto_1fr]">
+            <Metric size="lg" label="Invoice total" value={money(report.totals.invoice_total)} detail="Authority for money" />
+            <Equals ok={reconciled} />
+            <Metric size="lg" label="Charges billed" value={money(report.totals.billed_cost)} detail="Sum of invoice lines" />
+            <Equals ok={reconciled} minus />
+            <Metric size="lg" label="Difference" value={money(difference)} tone={difference === 0 ? 'positive' : 'negative'} detail={difference === 0 ? 'Nothing unexplained' : 'Investigate before sharing'} />
+          </div>
+
+          <div className="mt-6 grid grid-cols-1 gap-6 border-t border-outline-variant pt-5 md:grid-cols-2">
+            <div>
+              <div className="flex items-baseline justify-between gap-3">
+                <span className="text-label-md text-on-surface-variant">Unassigned share</span>
+                <span className="num text-body-md font-semibold text-on-surface">{formatPct(report.unassigned.share)} <span className="font-normal text-on-surface-variant">· {money(report.unassigned.cost)}</span></span>
+              </div>
+              <div className="mt-3">
+                <Meter
+                  value={unassignedShare} threshold={GATE} scaleMax={Math.max(0.4, unassignedShare * 1.15)}
+                  tone={underGate ? 'positive' : 'negative'} label="Unassigned share of spend" thresholdLabel="20% gate"
+                />
+              </div>
+              <p className={`mt-1 text-body-sm ${underGate ? 'text-on-surface-variant' : 'text-negative'}`}>
+                {underGate ? `${headroomPts.toFixed(1)} pts under the gate` : `${Math.abs(headroomPts).toFixed(1)} pts over the gate`}
+              </p>
+            </div>
+            <div>
+              <div className="flex items-baseline justify-between gap-3">
+                <span className="text-label-md text-on-surface-variant">Spend with usage data</span>
+                <span className="num text-body-md font-semibold text-on-surface">{formatPct(report.coverage.spend_with_usage_data_share)}</span>
+              </div>
+              <div className="mt-3">
+                <Meter value={Number(report.coverage.spend_with_usage_data_share ?? 0)} label="Share of spend with usage data" />
+              </div>
+              <p className="mt-5 text-body-sm text-on-surface-variant">
+                <span className="num font-medium text-on-surface">{report.coverage.identities_matched}/{report.coverage.identities_seen}</span> identities matched to people
+                {report.coverage.unmatched_identities.length > 0 && <> · unmatched: {report.coverage.unmatched_identities.map((u) => u.subject).join(', ')}</>}
+              </p>
+            </div>
+          </div>
+        </Panel>
+
+        <Panel
+          title="Pilot gate"
+          actions={gatePassed ? <StatusBadge tone="positive">Passed</StatusBadge> : <StatusBadge tone="negative">Not met</StatusBadge>}
+        >
+          <ul className="space-y-2.5">
+            <GateRow ok={reconciled} label="Charges reconcile to invoices to the cent" />
+            <GateRow ok={underGate} label="Unassigned share is at most 20%" />
+          </ul>
+          <div className="mt-5 border-t border-outline-variant pt-4">
+            <div className="mb-2.5 flex items-baseline justify-between">
+              <h3 className="text-label-md font-semibold text-on-surface">Conservation checks</h3>
+              {checksLoaded && <span className="num text-label-sm text-on-surface-variant">{checksPassed}/{checks.length} pass · live</span>}
+            </div>
+            {!checksLoaded ? <LoadingRows rows={3} label="Running conservation checks" /> : (
+              <ul className="space-y-2.5">
+                {checks.map((c) => (
+                  <GateRow key={c.invariant} ok={c.pass} label={INVARIANT_LABELS[c.invariant] ?? c.invariant}
+                    detail={`${c.checked} checked${c.failures.length ? ` · ${c.failures.length} failing` : ''}`} />
+                ))}
+              </ul>
+            )}
+          </div>
+        </Panel>
+      </div>
+
+      {/* Where the money went */}
+      <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+        <Panel title="By vendor" description="Who issued the invoice">
+          <ShareBar rows={rows(report.by_vendor.map((r) => [r.vendor, r.cost]))} label="Spend by vendor" />
+        </Panel>
+        <Panel title="By model maker" description="Who published the model">
+          <ShareBar rows={rows(report.by_model_maker.map((r) => [r.publisher, r.cost]))} label="Spend by model maker" />
+        </Panel>
+        <Panel title="By team" description="Assigned through seats and usage">
+          <BarList rows={rows(report.by_team.map((r) => [r.team, r.cost]))} label="Spend by team" />
+        </Panel>
+        <Panel title="By tool">
+          <BarList rows={rows(report.by_tool.map((r) => [r.tool, r.cost]))} label="Spend by tool" />
+        </Panel>
+      </div>
+
+      <div className="grid grid-cols-1 gap-4 lg:grid-cols-5">
+        <Panel className="lg:col-span-2" title="Unit economics"
+          description={report.unit_metric ? `${Number(report.unit_metric.count).toLocaleString()} ${report.unit_metric.unit} · scope: ${report.unit_metric.scope}` : undefined}>
+          {report.unit_metric ? (
+            <div className="grid grid-cols-2 gap-6">
+              <Metric label="Marginal per unit" value={money(report.unit_metric.marginal_per_unit)} detail={`Usage charges ${money(report.unit_metric.marginal_cost)}`} />
+              <Metric label="Fully loaded per unit" value={money(report.unit_metric.fully_loaded_per_unit)} detail={`All charges ${money(report.unit_metric.fully_loaded_cost)}`} />
+            </div>
+          ) : (
+            <EmptyState compact icon={Scale} title="No business unit for this snapshot">Add one when building the next snapshot.</EmptyState>
+          )}
+        </Panel>
+
+        <Panel className="lg:col-span-3" title="Idle seats"
+          description={report.idle_seats.length ? `${idle} idle · ${report.idle_seats.length - idle} with no usage data` : undefined}>
+          {report.idle_seats.length === 0 ? (
+            <EmptyState compact icon={CircleCheck} title="No idle seats in this period" />
+          ) : (
+            <div className="-mx-5 overflow-x-auto px-5">
+              <table className={`${table.root} min-w-[32rem]`}>
+                <thead className={table.head}>
+                  <tr><th className={`${table.th} text-left`}>Person</th><th className={`${table.th} text-left`}>Seat</th><th className={`${table.th} text-right`}>Seat rate</th><th className={`${table.th} text-right`}>Status</th></tr>
+                </thead>
+                <tbody>
+                  {report.idle_seats.map((s) => (
+                    <tr key={`${s.email}-${s.tool}`} className={table.row}>
+                      <td className={table.td}>
+                        <div className="text-on-surface">{s.email}</div>
+                        <div className="text-label-sm text-on-surface-variant">{s.team ?? 'No team'}</div>
+                      </td>
+                      <td className={`${table.td} text-on-surface-variant`}>{s.tool} · {s.plan}</td>
+                      <td className={`${table.td} num text-right text-on-surface`}>{money(s.seat_rate)}</td>
+                      <td className={`${table.td} text-right`}>
+                        {s.status === 'idle' ? <StatusBadge tone="warning">Idle</StatusBadge> : <StatusBadge tone="neutral">No usage data</StatusBadge>}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </Panel>
+      </div>
+
+      <Panel title="Evidence" description="Identifiers to trace any figure back to the ledger">
+        <dl className="grid grid-cols-1 gap-x-6 gap-y-3 text-body-sm sm:grid-cols-2 lg:grid-cols-4">
+          <Evidence label="Snapshot" value={snapshot.id} />
+          <Evidence label="Assignment run" value={report.run_id} />
+          <Evidence label="Calculation" value={report.calc_version} />
+          <Evidence label="Built" value={formatDate(snapshot.created_at, true)} plain />
+        </dl>
+      </Panel>
+    </>
+  );
+};
+
+const GATE = 0.2;
 
 const Field: React.FC<{ label: string; children: React.ReactNode }> = ({ label, children }) => (
   <label className="block">
-    <span className="block text-xs font-bold text-on-surface-variant uppercase mb-1">{label}</span>
+    <span className={fieldLabel}>{label}</span>
     {children}
   </label>
 );
 
-const Kpi: React.FC<{ label: string; value: string; ok?: boolean; okText?: string; badText?: string }> = ({ label, value, ok, okText, badText }) => (
-  <div className="glass-card rounded-xl p-4 border border-outline-variant">
-    <div className="text-[11px] uppercase font-bold text-outline">{label}</div>
-    <div className="font-headline-md text-headline-md text-on-surface">{value}</div>
-    {(okText || badText) && (
-      <div className={`text-xs mt-1 ${ok === undefined ? 'text-on-surface-variant' : ok ? 'text-emerald-400' : 'text-rose-400'}`}>
-        {ok === false ? badText ?? okText : okText}
-      </div>
-    )}
+const Equals: React.FC<{ ok: boolean; minus?: boolean }> = ({ ok, minus }) => (
+  <div aria-hidden className={`hidden pb-8 text-headline-md font-light xl:block ${ok ? 'text-outline' : 'text-negative'}`}>
+    {minus ? '−' : ok ? '=' : '≠'}
   </div>
 );
 
-const Breakdown: React.FC<{ title: string; rows: [string, Money][]; money: (v: Money) => string }> = ({ title, rows, money }) => {
-  const max = Math.max(...rows.map(([, v]) => Math.abs(Number(v))), 1);
-  return (
-    <section className="glass-card rounded-xl p-6 space-y-3">
-      <h3 className="font-headline-sm text-headline-sm text-on-surface">{title}</h3>
-      {rows.map(([name, v]) => (
-        <div key={name} className="space-y-1">
-          <div className="flex justify-between text-body-sm">
-            <span className={name === 'Unassigned' ? 'text-amber-400' : 'text-on-surface'}>{name}</span>
-            <span className="text-on-surface font-mono">{money(v)}</span>
-          </div>
-          <div className="h-1.5 bg-surface-container rounded-full overflow-hidden">
-            <div className={`h-full ${name === 'Unassigned' ? 'bg-amber-500' : 'bg-primary'}`} style={{ width: `${(Math.abs(Number(v)) / max) * 100}%` }} />
-          </div>
-        </div>
-      ))}
-    </section>
-  );
-};
+const GateRow: React.FC<{ ok: boolean; label: string; detail?: string }> = ({ ok, label, detail }) => (
+  <li className="flex items-start gap-2.5">
+    {ok
+      ? <CircleCheck aria-label="Pass" className="mt-0.5 size-4 shrink-0 text-positive" strokeWidth={2} />
+      : <CircleX aria-label="Fail" className="mt-0.5 size-4 shrink-0 text-negative" strokeWidth={2} />}
+    <div className="min-w-0">
+      <div className="text-body-sm text-on-surface">{label}</div>
+      {detail && <div className="num text-label-sm text-on-surface-variant">{detail}</div>}
+    </div>
+  </li>
+);
+
+const Evidence: React.FC<{ label: string; value: string; plain?: boolean }> = ({ label, value, plain }) => (
+  <div className="min-w-0">
+    <dt className="text-label-sm text-on-surface-variant">{label}</dt>
+    <dd className={`truncate text-on-surface ${plain ? '' : 'font-mono text-label-md'}`} title={value}>{value}</dd>
+  </div>
+);
