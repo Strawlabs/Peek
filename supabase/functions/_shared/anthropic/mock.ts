@@ -6,6 +6,7 @@
 //   sk-ant-admin01-demo-console-…      a Claude Console org (API usage)
 //   sk-ant-api01-demo-enterprise-…     a Claude Enterprise org (seats + activity)
 //   sk-ant-admin01-demo-noscope-…      a key without analytics access (403)
+//   sk-ant-api01-demo-compliance-…     the Enterprise org's Compliance key (activity feed, groups)
 
 export interface MockResponse {
   status: number;
@@ -22,8 +23,9 @@ const error = (status: number, type: string, message: string): MockResponse => (
   body: { type: 'error', error: { type, message } },
 });
 
-function familyFor(key: string | null): Family | 'noscope' | null {
+function familyFor(key: string | null): Family | 'noscope' | 'compliance' | null {
   if (!key) return null;
+  if (key.includes('demo-compliance')) return 'compliance';
   if (key.includes('demo-console')) return 'console';
   if (key.includes('demo-enterprise')) return 'enterprise';
   if (key.includes('demo-noscope')) return 'noscope';
@@ -178,6 +180,93 @@ function paginate<T>(rows: T[], limit: number, page: string | undefined, refresh
   };
 }
 
+// ---------------------------------------------------------------------------
+// Directory and Compliance Activity Feed (Enterprise)
+// ---------------------------------------------------------------------------
+const MEMBERS = [
+  { type: 'user', id: 'user_01ALICE', email: 'alice@acme.test', name: 'Alice', role: 'owner', added_at: '2026-01-05T10:00:00Z' },
+  { type: 'user', id: 'user_01BOB', email: 'Bob@Acme.test', name: 'Bob', role: 'user', added_at: '2026-02-01T10:00:00Z' },
+  { type: 'user', id: 'user_01DAVE', email: 'dave@acme.test', name: 'Dave', role: 'user', added_at: '2026-03-01T10:00:00Z' },
+];
+const GROUPS = [
+  { type: 'rbac_group', id: 'rbac_grp_01ENG', name: 'Engineering', source_type: 'scim', role_ids: ['rbac_role_01USER'], created_at: '2026-01-02T00:00:00Z', updated_at: '2026-09-01T00:00:00Z' },
+  { type: 'rbac_group', id: 'rbac_grp_01FIN', name: 'Finance', source_type: 'direct', role_ids: null, created_at: '2026-01-02T00:00:00Z', updated_at: '2026-01-02T00:00:00Z' },
+];
+const GROUP_MEMBERS: Record<string, Array<{ rbac_group_id: string; user_id: string; email: string; created_at: string }>> = {
+  rbac_grp_01ENG: [
+    { rbac_group_id: 'rbac_grp_01ENG', user_id: 'user_01BOB', email: 'bob@acme.test', created_at: '2026-02-02T00:00:00Z' },
+    { rbac_group_id: 'rbac_grp_01ENG', user_id: 'user_01DAVE', email: 'dave@acme.test', created_at: '2026-03-02T00:00:00Z' },
+  ],
+  rbac_grp_01FIN: [{ rbac_group_id: 'rbac_grp_01FIN', user_id: 'user_01ALICE', email: 'alice@acme.test', created_at: '2026-01-06T00:00:00Z' }],
+};
+const ORG_UUID = '0f0e0d0c-1111-4222-8333-444455556666';
+
+/**
+ * Activity Feed records for one day. Some carry fields that are not metadata
+ * (a chat title, a file name, an IP address, a user agent) so tests can prove
+ * they are dropped.
+ */
+function activitiesForDay(day: string): Array<Record<string, unknown>> {
+  const n = Number(day.slice(8, 10));
+  const base = (id: string, hour: number, type: string, actor: Record<string, unknown>, extra: Record<string, unknown>) => ({
+    id: `activity_${day.replace(/-/g, '')}_${id}`, created_at: `${day}T${String(hour).padStart(2, '0')}:15:00Z`,
+    organization_id: 'org_01DEMOENT', organization_uuid: ORG_UUID, actor, type, ...extra,
+  });
+  const alice = { type: 'user_actor', id: 'user_01ALICE', email_address: 'Alice@Acme.test', ip_address: '203.0.113.7', user_agent: 'Mozilla/5.0' };
+  const out = [
+    base('a', 9, 'claude_chat_created', alice, { claude_chat_id: `claude_chat_${n}A`, chat_name: 'Q3 board pack draft' }),
+    base('b', 11, 'claude_file_uploaded', alice, { claude_chat_id: `claude_chat_${n}A`, claude_file_id: `claude_file_${n}B`, file_name: 'salaries.xlsx' }),
+  ];
+  if (n % 5 === 0) {
+    out.push(base('c', 15, 'claude_organization_settings_updated', { type: 'admin_api_key_actor', api_key_id: 'apikey_01ADMIN' }, { setting_name: 'web_search', previous_value: 'off', new_value: 'on' }));
+  }
+  return out;
+}
+
+function paginateById<T extends { id?: string; user_id?: string }>(rows: T[], limit: number, afterId: string | undefined): MockResponse {
+  const idOf = (r: T) => (r.id ?? r.user_id)!;
+  const start = afterId ? rows.findIndex((r) => idOf(r) === afterId) + 1 : 0;
+  if (afterId && start === 0) return error(400, 'invalid_request_error', 'Invalid after_id');
+  const slice = rows.slice(start, start + limit);
+  return { status: 200, body: { data: slice, has_more: start + limit < rows.length, first_id: slice[0] ? idOf(slice[0]) : null, last_id: slice.length ? idOf(slice[slice.length - 1]) : null } };
+}
+
+function directoryRequest(path: string, family: Family | 'noscope' | 'compliance', q: Record<string, string | string[]>): MockResponse | null {
+  const limit = (dflt: number, max: number) => Math.min(Math.max(Number(q.limit ?? dflt) || dflt, 1), max);
+  if (path === '/v1/organizations/users') {
+    if (family !== 'enterprise') return error(403, 'permission_error', 'Missing required scopes. Needed one of: [read:members, read:org_audit]');
+    return paginateById(MEMBERS, limit(20, 1000), q.after_id as string | undefined);
+  }
+  const members = /^\/v1\/organizations\/rbac_groups\/([^/]+)\/members$/.exec(path);
+  if (path === '/v1/organizations/rbac_groups' || members) {
+    if (family !== 'compliance') return error(403, 'permission_error', 'Missing required scopes. Needed one of: [read:rbac_groups, read:org_audit]');
+    if (members) {
+      const rows = GROUP_MEMBERS[decodeURIComponent(members[1])];
+      if (!rows) return error(404, 'not_found_error', 'Not found');
+      return paginateById(rows, limit(20, 1000), q.after_id as string | undefined);
+    }
+    return paginate(GROUPS, limit(20, 1000), q.page as string | undefined);
+  }
+  if (path.startsWith('/v1/compliance/')) {
+    if (family !== 'compliance') return error(403, 'permission_error', 'Missing required scopes. Needed one of: [read:compliance_activities, read:org_audit]');
+    if (path === '/v1/compliance/organizations') {
+      return paginate([{ uuid: ORG_UUID, name: 'Acme (demo)', organization_type: 'claude_enterprise', created_at: '2026-01-01T00:00:00Z' }], limit(20, 100), q.page as string | undefined);
+    }
+    if (path === '/v1/compliance/activities') {
+      const gte = q['created_at.gte'] ? Date.parse(String(q['created_at.gte'])) : -Infinity;
+      const lt = q['created_at.lt'] ? Date.parse(String(q['created_at.lt'])) : Infinity;
+      if (Number.isNaN(gte) || Number.isNaN(lt)) return error(400, 'invalid_request_error', 'created_at filters must be RFC 3339');
+      const rows: Array<Record<string, unknown>> = [];
+      for (let d = '2026-10-01'; d <= '2026-12-06'; d = addDays(d, 1)) rows.push(...activitiesForDay(d));
+      const inRange = rows.filter((r) => { const t = Date.parse(String(r.created_at)); return t >= gte && t < lt; })
+        .sort((a, b) => String(b.created_at).localeCompare(String(a.created_at))); // newest first
+      return paginateById(inRange as Array<{ id: string }>, limit(100, 5000), q.after_id as string | undefined);
+    }
+    return error(404, 'not_found_error', 'Not found');
+  }
+  return null;
+}
+
 /**
  * Handles one GET. `now` is injectable so tests are deterministic.
  * The data watermark is 3 hours before `now`.
@@ -185,7 +274,7 @@ function paginate<T>(rows: T[], limit: number, page: string | undefined, refresh
 export function handleMockRequest(urlText: string, headers: Record<string, string | null | undefined>, now: Date = new Date()): MockResponse {
   const url = new URL(urlText);
   // Works behind a prefix such as /functions/v1/anthropic-mock.
-  const at = url.pathname.indexOf('/v1/organizations');
+  const at = Math.max(url.pathname.indexOf('/v1/organizations'), url.pathname.indexOf('/v1/compliance'));
   const path = at >= 0 ? url.pathname.slice(at) : url.pathname;
   const key = headers['x-api-key'] ?? headers['authorization']?.replace(/^Bearer\s+/i, '') ?? null;
   const family = familyFor(key);
@@ -195,6 +284,12 @@ export function handleMockRequest(urlText: string, headers: Record<string, strin
   const q = parseQuery(url);
   const today = now.toISOString().slice(0, 10);
   const refreshed = new Date(now.getTime() - 3 * 3_600_000).toISOString();
+
+  const dir = directoryRequest(path, family, q);
+  if (dir) return dir;
+  if (family === 'compliance') {
+    return error(403, 'permission_error', 'Missing required scopes. Got: [read:compliance_activities, read:compliance_org_data, read:rbac_groups] Needed one of: [read:analytics]');
+  }
 
   if (path === '/v1/organizations/me') {
     if (family !== 'console') return error(403, 'permission_error', 'This key cannot read organization info');

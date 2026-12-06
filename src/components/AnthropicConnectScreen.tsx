@@ -3,7 +3,9 @@ import { useAppState } from '../context/StateContext';
 import { supabase } from '../lib/supabase';
 
 // Connect a Claude Console or Claude Enterprise organization and sync its
-// usage and cost through the anthropic-sync edge function. Owners and admins
+// usage and cost through the anthropic-sync edge function. An Enterprise
+// organization can add a second, Compliance key for groups and the Activity
+// Feed (metadata only: never chats, files or transcripts). Owners and admins
 // only (the function and RLS enforce this too).
 //
 // The key lives only in this page's memory: it is sent over HTTPS for each
@@ -23,7 +25,10 @@ interface ActionResult {
   capabilities?: Capability[]; data_refreshed_at?: string | null;
   status?: string; complete_through?: string | null; runs?: AdapterRun[]; warnings?: string[];
   window_start?: string; window_end?: string;
-  rows?: { usage: number; costs: number; attribution: number; activity: number; summaries: number };
+  rows?: { usage?: number; costs?: number; attribution?: number; activity?: number; summaries?: number;
+          groups?: number; group_members?: number; activities?: number };
+  directory?: Record<string, unknown> | null;
+  activity_window?: { since: string; until: string } | null;
   checks?: CheckResult[];
   [key: string]: unknown;
 }
@@ -51,6 +56,11 @@ const ADAPTER_LABELS: Record<string, string> = {
   enterprise_activity: 'Enterprise user activity',
   enterprise_summaries: 'Enterprise seats and active users',
   organization_info: 'Organization name',
+  directory_members: 'Members (read:members)',
+  directory_groups: 'RBAC groups (read:rbac_groups)',
+  directory_group_members: 'Group members (read:rbac_groups)',
+  compliance_organizations: 'Organizations (read:compliance_org_data)',
+  compliance_activities: 'Activity Feed, metadata only (read:compliance_activities)',
 };
 const STATUS_LABELS: Record<string, { text: string; tone: string }> = {
   ok: { text: 'Available', tone: 'text-emerald-400' },
@@ -66,9 +76,13 @@ const STATUS_LABELS: Record<string, { text: string; tone: string }> = {
   mismatch: { text: 'Does not reconcile', tone: 'text-rose-400' },
   not_run: { text: 'Not run', tone: 'text-amber-300' },
 };
-const FAMILY_LABELS: Record<string, string> = { anthropic_console: 'Claude Console (API)', claude_enterprise: 'Claude Enterprise' };
+const FAMILY_LABELS: Record<string, string> = {
+  anthropic_console: 'Claude Console (API)', claude_enterprise: 'Claude Enterprise', claude_compliance: 'Claude Enterprise Compliance',
+};
 const SUMMARY_KEYS = ['consumption_new', 'consumption_unchanged', 'consumption_revised', 'cost_new', 'cost_unchanged', 'cost_revised',
-  'attribution_new', 'attribution_revised', 'older_mapping_superseded', 'export_rows_superseded', 'new_unmatched_identities', 'summary_days'];
+  'attribution_new', 'attribution_revised', 'older_mapping_superseded', 'export_rows_superseded', 'new_unmatched_identities', 'summary_days',
+  'members_new', 'members_removed', 'groups_new', 'groups_removed', 'memberships_new', 'memberships_ended',
+  'activities_new', 'activities_already_loaded'];
 
 function previousMonth(): { start: string; end: string } {
   const now = new Date();
@@ -94,6 +108,7 @@ export const AnthropicConnectScreen: React.FC = () => {
   const orgId = currentOrganization.id;
   const range = previousMonth();
   const [credType, setCredType] = useState<'api_key' | 'oauth_token'>('api_key');
+  const [kind, setKind] = useState<'analytics' | 'compliance'>('analytics');
   const [secret, setSecret] = useState('');
   const [name, setName] = useState('');
   const [start, setStart] = useState(range.start);
@@ -131,9 +146,10 @@ export const AnthropicConnectScreen: React.FC = () => {
     setBusy(action);
     setResult(null);
     const data = await invoke({
-      action, org_id: orgId, credential: { type: credType, value: secret.trim() },
+      action, org_id: orgId, credential: { type: kind === 'compliance' ? 'api_key' : credType, value: secret.trim() }, kind,
       ...(name.trim() ? { name: name.trim() } : {}),
-      ...(action === 'sync' ? { starting_date: start, ending_date: end } : {}),
+      // The Activity Feed is read incrementally from the last stored record.
+      ...(action === 'sync' && kind === 'analytics' ? { starting_date: start, ending_date: end } : {}),
     });
     setResult({ action, data });
     setBusy(null);
@@ -142,6 +158,8 @@ export const AnthropicConnectScreen: React.FC = () => {
 
   const r = result?.data;
   const failed = !!r?.error;
+  // An Enterprise sync also returns the members load; show its counts too.
+  const summary: Record<string, unknown> = { ...(r ?? {}), ...((r?.directory as Record<string, unknown> | null) ?? {}) };
 
   return (
     <div className="space-y-6">
@@ -168,20 +186,34 @@ export const AnthropicConnectScreen: React.FC = () => {
           <div className="bg-surface-container rounded-lg p-4 border border-outline-variant">
             <div className="font-bold text-on-surface mb-1">Claude Enterprise</div>
             The primary owner turns on the Analytics API in claude.ai and creates a key with only <code>read:analytics</code>
-            (optionally <code>read:members</code>). Peek never needs a write scope.
+            {' '}(add <code>read:members</code> to attribute usage to people). Peek never needs a write scope.
+          </div>
+          <div className="md:col-span-2 bg-surface-container rounded-lg p-4 border border-outline-variant">
+            <div className="font-bold text-on-surface mb-1">Claude Enterprise Compliance (optional, second key)</div>
+            For teams and the Activity Feed, create a key for <em>all organizations</em> with <code>read:compliance_activities</code>,
+            <code> read:rbac_groups</code> and <code>read:compliance_org_data</code>. Do <strong>not</strong> add
+            <code> read:compliance_user_data</code>: Peek reads metadata only (who did what, when, and IDs), never chats, files or transcripts.
           </div>
         </div>
 
         <div className="grid grid-cols-1 md:grid-cols-6 gap-3 items-end">
           <label className="md:col-span-1 text-xs uppercase font-bold text-outline">
+            Key type
+            <select value={kind} onChange={(e) => { setKind(e.target.value as 'analytics' | 'compliance'); setResult(null); }}
+              className="mt-1 w-full bg-surface-container border border-outline-variant rounded-lg px-3 py-2 text-body-sm text-on-surface normal-case font-normal">
+              <option value="analytics">Usage and cost</option>
+              <option value="compliance">Compliance (metadata)</option>
+            </select>
+          </label>
+          <label className="md:col-span-1 text-xs uppercase font-bold text-outline">
             Credential
-            <select value={credType} onChange={(e) => setCredType(e.target.value as 'api_key' | 'oauth_token')}
+            <select value={credType} onChange={(e) => setCredType(e.target.value as 'api_key' | 'oauth_token')} disabled={kind === 'compliance'}
               className="mt-1 w-full bg-surface-container border border-outline-variant rounded-lg px-3 py-2 text-body-sm text-on-surface normal-case font-normal">
               <option value="api_key">API key</option>
               <option value="oauth_token">OAuth token</option>
             </select>
           </label>
-          <label className="md:col-span-3 text-xs uppercase font-bold text-outline">
+          <label className="md:col-span-2 text-xs uppercase font-bold text-outline">
             Key or token
             <input type="password" value={secret} onChange={(e) => setSecret(e.target.value)} autoComplete="off" spellCheck={false}
               placeholder={credType === 'api_key' ? 'sk-ant-…' : 'OAuth bearer token'}
@@ -205,6 +237,7 @@ export const AnthropicConnectScreen: React.FC = () => {
             <span className="material-symbols-outlined text-[18px]">network_check</span>
             {busy === 'probe' ? 'Testing…' : 'Test connection'}
           </button>
+          {kind === 'analytics' && <>
           <label className="text-xs uppercase font-bold text-outline">
             From
             <input type="date" value={start} onChange={(e) => setStart(e.target.value)} min="2026-01-01"
@@ -215,10 +248,11 @@ export const AnthropicConnectScreen: React.FC = () => {
             <input type="date" value={end} onChange={(e) => setEnd(e.target.value)} min="2026-01-01"
               className="mt-1 block bg-surface-container border border-outline-variant rounded-lg px-3 py-2 text-body-sm text-on-surface" />
           </label>
+          </>}
           <button type="button" onClick={() => void run('sync')} disabled={!secret.trim() || !!busy || !orgId || !start || !end}
             className="flex items-center justify-center gap-2 bg-primary text-on-primary px-6 py-2 rounded-lg font-label-md text-label-md hover:opacity-90 disabled:opacity-50">
             <span className="material-symbols-outlined text-[18px]">sync</span>
-            {busy === 'sync' ? 'Syncing…' : 'Sync usage and cost'}
+            {busy === 'sync' ? 'Syncing…' : kind === 'compliance' ? 'Sync groups and activity' : 'Sync usage and cost'}
           </button>
         </div>
       </section>
@@ -257,15 +291,22 @@ export const AnthropicConnectScreen: React.FC = () => {
           {result.action === 'sync' && !failed && (
             <>
               <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+                {r.family === 'claude_compliance' ? <>
+                  <Stat label="Activity window" value={r.activity_window ? `${fmtTime(r.activity_window.since)} → ${fmtTime(r.activity_window.until)}` : 'Not read'} />
+                  <Stat label="Groups" value={r.rows?.groups ?? 0} />
+                  <Stat label="Group members" value={r.rows?.group_members ?? 0} />
+                  <Stat label="Activity records read" value={r.rows?.activities ?? 0} />
+                </> : <>
                 <Stat label="Period" value={`${r.window_start} → ${r.window_end}`} />
                 <Stat label="Usage rows" value={r.rows?.usage ?? 0} />
                 <Stat label="Cost rows" value={r.rows?.costs ?? 0} />
+                </>}
                 {r.rows?.attribution ? <Stat label="Attribution rows" value={r.rows.attribution} /> : null}
                 {r.rows?.activity ? <Stat label="Activity rows" value={r.rows.activity} /> : null}
                 {r.rows?.summaries ? <Stat label="Seat summary days" value={r.rows.summaries} /> : null}
-                <Stat label="Complete through" value={fmtTime(r.complete_through ?? null)} />
-                {SUMMARY_KEYS.filter((k) => typeof r[k] === 'number' && r[k] !== 0).map((k) => (
-                  <Stat key={k} label={k.replace(/_/g, ' ')} value={r[k] as number} />
+                {r.family !== 'claude_compliance' && <Stat label="Complete through" value={fmtTime(r.complete_through ?? null)} />}
+                {SUMMARY_KEYS.filter((k) => typeof summary[k] === 'number' && summary[k] !== 0).map((k) => (
+                  <Stat key={k} label={k.replace(/_/g, ' ')} value={summary[k] as number} />
                 ))}
               </div>
               {r.status === 'unchanged' && (

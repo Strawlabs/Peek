@@ -3,6 +3,9 @@
 // Docs checked 2026-12-06:
 //   https://platform.claude.com/docs/en/manage-claude/usage-cost-analytics-api
 //   https://platform.claude.com/docs/en/manage-claude/analytics-api
+// and, for the directory and Compliance Activity Feed, 2026-12-07:
+//   https://platform.claude.com/docs/en/manage-claude/user-management
+//   https://platform.claude.com/docs/en/manage-claude/compliance-activity-feed
 //
 // Runs unchanged in Deno (edge functions) and Node (Vitest): it only uses fetch.
 // The credential is held in memory for the life of the client and is never
@@ -57,10 +60,17 @@ export interface ClientOptions {
   now?: () => number;
 }
 
+/**
+ * A list page. Analytics, groups and Compliance org data page with
+ * `page` / `next_page`; Admin users and the Activity Feed page by ID with
+ * `after_id` / `last_id` (+ `has_more`).
+ */
 export interface Page<T> {
   data: T[];
   has_more?: boolean;
   next_page?: string | null;
+  first_id?: string | null;
+  last_id?: string | null;
   data_refreshed_at?: string | null;
 }
 
@@ -192,14 +202,16 @@ export class AnthropicAdminClient {
       const rows: T[] = [];
       let pages = 0;
       let refreshed: string | null = null;
-      let cursor: string | null | undefined = undefined;
+      let cursor: Query | null = {};
       try {
         do {
-          const page: Page<T> = await this.get<Page<T>>(path, { ...query, page: cursor ?? undefined }, beta);
+          const page: Page<T> = await this.get<Page<T>>(path, { ...query, ...cursor }, beta);
           pages++;
           rows.push(...(page.data ?? []));
           if (pages === 1) refreshed = page.data_refreshed_at ?? null;
-          cursor = page.has_more ? page.next_page ?? null : null;
+          // A next_page token wins; otherwise continue after the last ID while has_more.
+          cursor = page.next_page && page.has_more !== false ? { page: page.next_page }
+            : page.has_more && page.last_id ? { after_id: page.last_id } : null;
           if (page.has_more && !cursor) break;
           if (pages >= this.maxPages) {
             throw new AnthropicApiError(0, 'bad_request', `Stopped after ${pages} pages of ${path}; narrow the date range`, path);

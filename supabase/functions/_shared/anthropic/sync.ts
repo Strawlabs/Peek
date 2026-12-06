@@ -28,6 +28,7 @@ import {
   type UsageRow,
   type UserActivityRow,
 } from './normalize.ts';
+import { probeMembers } from './directory.ts';
 
 export const EARLIEST_DATE = '2026-01-01';
 export const MAX_SPAN_DAYS = 31;
@@ -38,7 +39,8 @@ export const MAX_SYNC_DAYS = 93;
 
 export type AdapterId =
   | 'analytics_usage' | 'analytics_cost' | 'analytics_cost_combined' | 'actor_usage' | 'actor_cost'
-  | 'enterprise_activity' | 'enterprise_summaries' | 'organization_info';
+  | 'enterprise_activity' | 'enterprise_summaries' | 'organization_info'
+  | 'directory_members' | 'directory_groups' | 'directory_group_members' | 'compliance_organizations' | 'compliance_activities';
 export type CapabilityStatus = 'ok' | 'forbidden' | 'not_available' | 'unauthorized' | 'hipaa_unsupported' | 'error';
 
 export interface Capability {
@@ -141,6 +143,8 @@ export async function probe(client: AnthropicAdminClient, today: string): Promis
       const recent = e instanceof AnthropicApiError && e.kind === 'bad_request' && /latest|available|recent/i.test(e.message);
       caps.push(recent ? { adapter: 'enterprise_activity', status: 'ok', http_status: 400, note: 'Data lags about a day' } : capabilityFrom('enterprise_activity', e));
     }
+    // Members (read:members) attribute usage to teams; optional, so a 403 only limits.
+    caps.push(await probeMembers(client));
   }
 
   let organization = { id: null as string | null, name: null as string | null };

@@ -1,8 +1,15 @@
 // Connect and sync an Anthropic organization (Claude Console or Claude Enterprise).
 //
 // POST application/json
-//   { action: 'probe', org_id, credential: { type: 'api_key' | 'oauth_token', value }, name? }
-//   { action: 'sync',  org_id, credential, starting_date: 'YYYY-MM-DD', ending_date: 'YYYY-MM-DD' }
+//   { action: 'probe', org_id, credential: { type: 'api_key' | 'oauth_token', value }, name?, kind? }
+//   { action: 'sync',  org_id, credential, starting_date: 'YYYY-MM-DD', ending_date: 'YYYY-MM-DD', kind? }
+//
+// kind: 'analytics' (default) is the usage-and-cost key (Console Admin key, or
+// Enterprise key with read:analytics; with read:members it also lists members).
+// 'compliance' is the Enterprise Compliance key (read:compliance_activities,
+// read:rbac_groups, read:compliance_org_data): groups, group members and the
+// Activity Feed, metadata only. Its sync reads the feed from starting_date
+// (default: 7 days before the newest stored record, or 30 days back), to now.
 //
 // Security:
 //   * Runs as the caller (their JWT): database writes go through RPCs that
@@ -19,6 +26,9 @@ import {
   SyncInputError,
   keyFingerprint,
   probe,
+  probeCompliance,
+  pullCompliance,
+  pullMembers,
   syncRange,
   type Credential,
   type OrgFamily,
@@ -46,6 +56,7 @@ const sha256Hex = async (data: string) => {
 const ERROR_HINTS: Record<string, string> = {
   unauthorized: 'Anthropic rejected the credential. Check that the key is current and was copied in full.',
   forbidden: 'The key cannot read analytics. Claude Enterprise: create a key with the read:analytics scope. Claude Console: use an Admin API key.',
+  compliance_forbidden: 'The key cannot read the Compliance Activity Feed. Create a key for all organizations with read:compliance_activities, read:rbac_groups and read:compliance_org_data (never read:compliance_user_data: Peek does not read content).',
   hipaa_unsupported: 'This organization has HIPAA readiness enabled, so Anthropic does not offer the Usage and Cost Analytics API for it.',
   rate_limited: 'Anthropic is rate-limiting this organization. Try again in a minute.',
   network: 'Could not reach Anthropic.',
@@ -79,6 +90,7 @@ Deno.serve(async (req: Request) => {
     return json({ error: 'Send a JSON body' }, 400);
   }
   const action = body.action;
+  const kind = body.kind === 'compliance' ? 'compliance' : 'analytics';
   const orgId = typeof body.org_id === 'string' ? body.org_id : '';
   const credential = parseCredential(body.credential);
   if ((action !== 'probe' && action !== 'sync') || !orgId || !credential) {
@@ -102,19 +114,101 @@ Deno.serve(async (req: Request) => {
   const keySha = await sha256Hex(credential.value);
   const fingerprint = keyFingerprint(credential.value);
 
+  /** Stores evidence JSON in the private bucket; returns its path. Same content, same path. */
+  const storeEvidence = async (connectorId: string, label: string, payload: unknown, contentSha: string) => {
+    const bytes = new TextEncoder().encode(JSON.stringify(payload));
+    const path = `${orgId}/api/anthropic/${connectorId}/${label}_${contentSha.slice(0, 16)}.json`;
+    const { error } = await supabase.storage.from(BUCKET).upload(path, bytes, { contentType: 'application/json', upsert: false });
+    if (error && !/exists|duplicate/i.test(error.message)) throw new Error('evidence');
+    return { path, byte_size: bytes.byteLength };
+  };
+  const ingestDirectory = async (connectorId: string, label: string, schema: string, sections: Record<string, unknown>,
+                                 runs: unknown[], warnings: string[], period: [string, string] | null) => {
+    // Hash the data only, so the same directory twice is recognised.
+    const contentSha = await sha256Hex(JSON.stringify(sections));
+    const ev = await storeEvidence(connectorId, label, { provider: 'anthropic', schema, fetched_at: new Date().toISOString(), runs, ...sections }, contentSha);
+    const rows = Object.values(sections).reduce<number>((n, v) => n + (Array.isArray(v) ? v.length : 0), 0);
+    return supabase.rpc('connector_ingest_directory', {
+      p_org_id: orgId, p_connector_id: connectorId,
+      p_batch: {
+        sync_id: crypto.randomUUID(), ...sections, runs, warnings,
+        manifest: { schema_version: schema, file_name: `Anthropic ${label} ${today}`, storage_path: ev.path, sha256: contentSha,
+                    byte_size: ev.byte_size, row_count: rows, period_start: period?.[0] ?? today, period_end: period?.[1] ?? today },
+      },
+    });
+  };
+
   try {
+    // ---- Compliance key: groups, group members, Activity Feed (metadata only)
+    if (kind === 'compliance') {
+      const client = new AnthropicAdminClient({ credential, baseUrl });
+      const { data: existing } = await supabase
+        .from('connector').select('id, family').eq('org_id', orgId).eq('provider', 'anthropic').eq('key_sha256', keySha).maybeSingle();
+      if (existing && existing.family !== 'claude_compliance') {
+        return json({ error: 'This key is already connected as a usage-and-cost key.' }, 422);
+      }
+      let connectorId: string | null = existing?.id ?? null;
+      if (action === 'probe' || !connectorId) {
+        const p = await probeCompliance(client, today);
+        if (!p.capabilities.some((c) => c.adapter === 'compliance_activities' && c.status === 'ok')) {
+          return json({ error: ERROR_HINTS.compliance_forbidden, fingerprint, capabilities: p.capabilities }, 422);
+        }
+        const { data: id, error } = await supabase.rpc('connector_register', {
+          p_org_id: orgId, p_provider: 'anthropic', p_family: 'claude_compliance',
+          p_name: (typeof body.name === 'string' && body.name.trim()) || `${p.organization.name ?? 'Claude Enterprise'} (Compliance)`,
+          p_auth_type: credential.type, p_key_fingerprint: fingerprint, p_key_sha256: keySha,
+          p_external_org_id: p.organization.id, p_capabilities: p.capabilities,
+        });
+        if (error) return json({ error: error.code === '42501' ? 'Only an owner or admin can connect providers' : 'Could not save the connection' }, error.code === '42501' ? 403 : 500);
+        connectorId = id as string;
+        if (action === 'probe') {
+          return json({ connector_id: connectorId, family: 'claude_compliance', fingerprint, organization: p.organization, capabilities: p.capabilities }, 200);
+        }
+      }
+      // Window: explicit start, or overlap the newest stored record by 7 days
+      // (some events appear hours or days late), or 30 days back.
+      const nowIso = new Date().toISOString();
+      let since: string;
+      if (/^\d{4}-\d{2}-\d{2}$/.test(String(body.starting_date ?? ''))) {
+        since = `${body.starting_date}T00:00:00Z`;
+      } else {
+        const { data: newest } = await supabase.from('compliance_activity').select('occurred_at')
+          .eq('org_id', orgId).eq('connector_id', connectorId).order('occurred_at', { ascending: false }).limit(1).maybeSingle();
+        const base = newest?.occurred_at ? Date.parse(newest.occurred_at) - 7 * 86_400_000 : Date.now() - 30 * 86_400_000;
+        since = new Date(base).toISOString();
+      }
+      const c = await pullCompliance(client, since, nowIso);
+      const runs = c.runs.map((r) => ({ ...r, window_start: since.slice(0, 10), window_end: today }));
+      const { data, error } = await ingestDirectory(connectorId!, 'compliance', 'anthropic.compliance.metadata.v1',
+        { groups: c.groups, group_members: c.group_members, activities: c.runs.some((r) => r.adapter === 'compliance_activities' && r.status === 'ok') ? c.activities : null,
+          activity_window: c.activity_window },
+        runs, c.warnings, [since.slice(0, 10), today]);
+      if (error) {
+        const status = error.code === '42501' ? 403 : ['23514', '23505', '23503', 'P0001', '22023'].includes(error.code ?? '') ? 422 : 500;
+        return json({ error: status === 500 ? 'Load failed' : error.message }, status);
+      }
+      return json({ ...(data as Record<string, unknown>), connector_id: connectorId, family: 'claude_compliance',
+        activity_window: c.activity_window, runs, warnings: c.warnings,
+        rows: { groups: c.groups?.length ?? 0, group_members: c.group_members?.length ?? 0, activities: c.activities.length } }, 200);
+    }
+
     // ---- probe (also run before a first sync) ------------------------------
     const { data: existing } = await supabase
-      .from('connector').select('id, family').eq('org_id', orgId).eq('provider', 'anthropic').eq('key_sha256', keySha).maybeSingle();
+      .from('connector').select('id, family, capabilities').eq('org_id', orgId).eq('provider', 'anthropic').eq('key_sha256', keySha).maybeSingle();
+    if (existing?.family === 'claude_compliance') {
+      return json({ error: 'This is the Compliance key; send it with kind "compliance".' }, 422);
+    }
 
     let connectorId: string | null = existing?.id ?? null;
     let family: OrgFamily | null = (existing?.family as OrgFamily) ?? null;
     let probeResult = null;
+    let capabilities = (existing?.capabilities ?? []) as Array<{ adapter: string; status: string }>;
 
     if (action === 'probe' || !connectorId) {
       const client = new AnthropicAdminClient({ credential, baseUrl });
       probeResult = await probe(client, today);
       family = probeResult.family;
+      capabilities = probeResult.capabilities;
       // A key that can read neither usage nor cost is diagnosed but not saved.
       const readable = probeResult.capabilities.some((c) => (c.adapter === 'analytics_usage' || c.adapter === 'analytics_cost') && c.status === 'ok');
       if (!readable) {
@@ -205,8 +299,19 @@ Deno.serve(async (req: Request) => {
       const status = error.code === '42501' ? 403 : ['23514', '23505', '23503', 'P0001', '22023'].includes(error.code ?? '') ? 422 : 500;
       return json({ error: status === 500 ? 'Load failed' : error.message }, status);
     }
+
+    // Members (Enterprise key with read:members): a snapshot of who is in the organization.
+    let directory: Record<string, unknown> | null = null;
+    if (family === 'claude_enterprise' && capabilities.some((c) => c.adapter === 'directory_members' && c.status === 'ok')) {
+      const d = await pullMembers(client);
+      const res = await ingestDirectory(connectorId!, 'members', 'anthropic.directory.v1', { members: d.members },
+        d.runs.map((r) => ({ ...r, window_start: today, window_end: today })), [], null);
+      directory = res.error ? { error: 'Members could not be loaded' } : (res.data as Record<string, unknown>);
+    }
+
     return json({
       ...(data as Record<string, unknown>),
+      directory,
       connector_id: connectorId, family: result.family, window_start: result.window_start, window_end: result.window_end,
       complete_through: result.complete_through, runs: result.runs, warnings: result.warnings,
       rows: { usage: result.usage.length, costs: result.costs.length, attribution: result.attribution.length,
