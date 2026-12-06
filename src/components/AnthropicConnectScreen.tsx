@@ -35,6 +35,12 @@ interface ActionResult {
 interface CheckResult {
   check: string; window_start: string; window_end: string; status: string; mismatch_count: number; note: string | null;
 }
+// A check result is not a capability: 'ok' means the figures reconcile.
+const CHECK_STATUS: Record<string, { text: string; tone: string }> = {
+  ok: { text: 'Reconciles', tone: 'text-emerald-400' },
+  mismatch: { text: 'Does not reconcile', tone: 'text-rose-400' },
+  not_run: { text: 'Not run', tone: 'text-amber-300' },
+};
 const CHECK_LABELS: Record<string, string> = {
   cost_type_vs_combined: 'Cost components add up to the combined cost',
   actor_vs_primary: 'Actor attribution adds up to the primary pull',
@@ -73,8 +79,6 @@ const STATUS_LABELS: Record<string, { text: string; tone: string }> = {
   unchanged: { text: 'Unchanged', tone: 'text-on-surface-variant' },
   connected: { text: 'Connected', tone: 'text-emerald-400' },
   limited: { text: 'Limited', tone: 'text-amber-300' },
-  mismatch: { text: 'Does not reconcile', tone: 'text-rose-400' },
-  not_run: { text: 'Not run', tone: 'text-amber-300' },
 };
 const FAMILY_LABELS: Record<string, string> = {
   anthropic_console: 'Claude Console (API)', claude_enterprise: 'Claude Enterprise', claude_compliance: 'Claude Enterprise Compliance',
@@ -323,8 +327,8 @@ export const AnthropicConnectScreen: React.FC = () => {
                       <tr key={`${c.check}-${c.window_start}`} className="border-t border-outline-variant/30">
                         <td className="py-2 text-on-surface">{CHECK_LABELS[c.check] ?? c.check}</td>
                         <td className="text-xs text-on-surface-variant">{c.window_start} → {c.window_end}</td>
-                        <td className={`font-bold ${STATUS_LABELS[c.status]?.tone ?? ''}`}>
-                          {STATUS_LABELS[c.status]?.text ?? c.status}
+                        <td className={`font-bold ${CHECK_STATUS[c.status]?.tone ?? ''}`}>
+                          {CHECK_STATUS[c.status]?.text ?? c.status}
                           {c.mismatch_count ? ` (${c.mismatch_count})` : ''}
                           {c.note ? <span className="block text-xs font-normal text-on-surface-variant">{c.note}</span> : null}
                         </td>
