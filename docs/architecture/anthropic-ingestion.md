@@ -25,14 +25,17 @@ Every request sends `anthropic-version: 2026-10-21`.
 
 ## How it lands in the ledger
 
-- **One consumption row per day and group.**
-  - Tokens come from `/usage` and `reported_cost` from `/cost`.
-  - `reported_cost` is a measure, never money. No charge rows are created: **the invoice stays the authority**.
-  - On seat-based Enterprise plans, cost covers usage credits only.
+- **Usage and cost are stored apart** (Phase 1 W1, PR 1.3; mapping version 2).
+  - Tokens from `/usage` land in `consumption` (read through the `usage_fact` view). Cost from `/cost` lands in `cost_fact`. API usage rows never carry money.
+  - Every row is keyed to its provider account, scope (the workspace, or the organization when none is reported), principal and model ID (`provider_model`, left unmapped until someone maps it).
+  - `cost_fact.amount` is Anthropic's `amount`, which the API documents as post-discount and pre-credit (`reported_basis = contracted`). `list_amount` is the list-price figure. Neither is the bill: **the invoice stays the authority**. On seat-based Enterprise plans, cost covers usage credits only, and Priority Tier commitment fees are not in the data.
+  - Each cost fact carries a `cell_key`: provider, account, day, the grouping it was reported at, and the group's values. `service_tier` and `cost_type` are not requested yet, so they are empty (the API's combined total).
+  - Usage and cost are revised independently. A cost reported without usage creates a cost fact only. A negative amount is stored with `is_usage = false`, so it never enters a reconciliation cell.
 - **Token fields.**
   - `consumed_quantity` = uncached input + output tokens. This is the same basis as the Claude Team spend export, so seat fees split on one unit.
-  - Cache reads and writes are kept separately.
+  - Cache reads are kept separately, and cache writes by lifetime (`cache_write_5m_tokens`, `cache_write_1h_tokens`), because they are priced differently. Their total is filled in only when both are reported.
   - A measure that wasn't reported stays `null`, never `0`.
+  - The first sync after the PR 1.3 migration records one usage revision per re-pulled row, because the rows now carry the split. Costs are compared as numbers and stay unchanged.
 - **Tool mapping.**
   - `messages_api`, batches, managed agents and console map to `api`.
   - chat, cowork, office, chrome, design and Slack map to `claude_app`.

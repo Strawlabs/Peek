@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   ANALYTICS_USAGE_COST_BETA,
   ANTHROPIC_VERSION,
+  MAPPING_VERSION,
   AnthropicAdminClient,
   AnthropicApiError,
   SyncInputError,
@@ -174,14 +175,29 @@ describe('mergeUsageAndCost', () => {
     const [a, b] = rows;
     expect(a).toMatchObject({
       usage_date: '2026-10-03', tool: 'claude_app', actor_email: 'alice@acme.test', actor_kind: 'user',
-      input_tokens: 100, output_tokens: 50, cache_read_tokens: 10, cache_write_tokens: 5, requests: 4,
+      input_tokens: 100, output_tokens: 50, cache_read_tokens: 10, requests: 4,
+      cache_write_tokens: 5, cache_write_5m_tokens: 3, cache_write_1h_tokens: 2,
       consumed_quantity: '150', consumed_unit: 'tokens', reported_cost: '1.25', reported_currency: 'USD',
+      list_cost: '1.5', mapping_version: MAPPING_VERSION,
     });
-    expect(a.attrs).toMatchObject({ list_cost: '1.5', user_id: 'user_1' });
+    expect(a.attrs).toMatchObject({ user_id: 'user_1' });
+    expect(a.attrs.list_cost).toBeUndefined();
     expect(a.attrs.partial).toBeUndefined();
     // Cost with no usage (e.g. code execution): tokens stay null, never 0.
-    expect(b).toMatchObject({ input_tokens: null, consumed_quantity: null, reported_cost: '0.075' });
+    expect(b).toMatchObject({
+      input_tokens: null, consumed_quantity: null, cache_write_tokens: null, cache_write_5m_tokens: null,
+      web_search_requests: null, reported_cost: '0.075', list_cost: null,
+    });
     expect(b.attrs).toMatchObject({ usage_missing: true, partial: true });
+  });
+
+  it('reports the cache-write total only when both lifetimes are reported', () => {
+    const [row] = mergeUsageAndCost(
+      [{ ...usage[0], usage: { ...usage[0].usage, cache_creation: { ephemeral_5m_input_tokens: 7, ephemeral_1h_input_tokens: null }, server_tool_use: { web_search_requests: 0 } } }],
+      [],
+      { family: 'anthropic_console', dataRefreshedAt: null },
+    );
+    expect(row).toMatchObject({ cache_write_5m_tokens: 7, cache_write_1h_tokens: null, cache_write_tokens: null, web_search_requests: 0 });
   });
 
   it('maps every actor type to a principal kind, keeping non-user IDs as reported', () => {
