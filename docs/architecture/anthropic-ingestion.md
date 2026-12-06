@@ -39,7 +39,7 @@ Every request sends `anthropic-version: 2026-10-21`.
   - `claude_code` maps to `api` on Console (it's billed through the API) and to `claude_app` on Enterprise (it runs on seats).
 - **Identities.**
   - Users match people by email.
-  - API keys are `shared_key` and service accounts are `service_account` identities. They keep their case and aren't listed as unmatched people.
+  - API keys are `api_key`, service accounts `service_account` and federated workloads `workload_identity` principals (the `principal` table; `identity` is a compatibility view). They keep their case and aren't listed as unmatched people.
 - **Source precedence.** An API row supersedes a Claude Team spend-export row for the same vendor, tool, day and person, so tokens are never counted twice.
 - **Revisions.** Anthropic revises figures for about 7 days after month end.
   - A changed row gets a new revision, and the old one is superseded.

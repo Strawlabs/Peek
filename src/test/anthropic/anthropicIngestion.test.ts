@@ -184,6 +184,27 @@ describe('mergeUsageAndCost', () => {
     expect(b.attrs).toMatchObject({ usage_missing: true, partial: true });
   });
 
+  it('maps every actor type to a principal kind, keeping non-user IDs as reported', () => {
+    const actors = [
+      { type: 'user_actor' as const, user_id: 'user_1', email_address: ' Bob@Acme.test ' },
+      { type: 'api_actor' as const, api_key_id: 'apikey_01AbC' },
+      { type: 'service_account_actor' as const, service_account_id: 'svac_01XyZ' },
+      { type: 'federated_actor' as const, subject: 'repo:acme/app:ref:main', provider: { type: 'github' } },
+    ];
+    const rows = mergeUsageAndCost(
+      actors.map((actor) => ({ ...usage[0], group: { ...g, actor } })),
+      [],
+      { family: 'anthropic_console', dataRefreshedAt: null },
+    );
+    const kinds = Object.fromEntries(rows.map((r) => [r.actor_subject, r.actor_kind]));
+    expect(kinds).toEqual({
+      'bob@acme.test': 'user',
+      apikey_01AbC: 'api_key',
+      svac_01XyZ: 'service_account',
+      'repo:acme/app:ref:main': 'workload_identity',
+    });
+  });
+
   it('ignores cost_type fan-out rows so cost is never counted twice', () => {
     const fanout: CostRow = { ...cost[0], group: { ...g, cost_type: 'tokens' } };
     const rows = mergeUsageAndCost(usage, [cost[0], fanout], { family: 'claude_enterprise', dataRefreshedAt: null });
@@ -221,7 +242,7 @@ describe('probe and sync against the mock', () => {
     const { impl } = mockFetch();
     const r = await syncRange(client(CONSOLE_KEY, impl), 'anthropic_console', '2026-10-01', '2026-10-31', TODAY);
     expect(r.runs.every((x) => x.status === 'ok')).toBe(true);
-    const keyRows = r.consumption.filter((c) => c.actor_kind === 'shared_key');
+    const keyRows = r.consumption.filter((c) => c.actor_kind === 'api_key');
     expect(keyRows).toHaveLength(20);
     const totalCents = r.consumption.reduce((s, c) => s + Math.round(Number(c.reported_cost ?? 0) * 100), 0);
     expect(totalCents).toBe(100_000);

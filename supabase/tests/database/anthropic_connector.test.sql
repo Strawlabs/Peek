@@ -48,7 +48,7 @@ CREATE FUNCTION test_helpers.batch(sha text, alice_tokens int) RETURNS jsonb LAN
         'input_tokens', alice_tokens, 'output_tokens', 50, 'consumed_quantity', (alice_tokens + 50)::text, 'consumed_unit', 'tokens',
         'reported_cost', '0', 'reported_currency', 'USD', 'attrs', '{}'::jsonb, 'dedupe_key', '2026-10-03|alice'),
       jsonb_build_object('usage_date', '2026-10-03', 'tool', 'api', 'product', 'messages_api', 'model', 'claude-sonnet',
-        'actor_email', null, 'actor_subject', 'apikey_01SEARCH', 'actor_kind', 'shared_key',
+        'actor_email', null, 'actor_subject', 'apikey_01SEARCH', 'actor_kind', 'api_key',
         'input_tokens', 1000, 'output_tokens', 10, 'consumed_quantity', '1010', 'consumed_unit', 'tokens',
         'reported_cost', '50', 'reported_currency', 'USD', 'attrs', '{}'::jsonb, 'dedupe_key', '2026-10-03|apikey')),
     'activity', jsonb_build_array(
@@ -99,7 +99,7 @@ SELECT is((SELECT p.email FROM public.consumption c JOIN public.identity i ON i.
            JOIN public.person p ON p.org_id = i.org_id AND p.id = i.person_id
            WHERE c.org_id = 'org_conn' AND c.dedupe_key = '2026-10-03|alice'), 'alice@conn.test', 'user rows match a person by email');
 SELECT is((SELECT kind || ':' || external_subject FROM public.identity WHERE org_id = 'org_conn' AND subject_key = 'apikey_01search'),
-          'shared_key:apikey_01SEARCH', 'API keys are shared-key identities and keep their case');
+          'api_key:apikey_01SEARCH', 'API keys are api_key principals and keep their case');
 SELECT is((SELECT count(*) FROM public.unmatched_identity WHERE org_id = 'org_conn'), 0::bigint, 'API keys are not listed as unmatched people');
 SELECT isnt((SELECT superseded_by FROM public.consumption WHERE org_id = 'org_conn' AND dedupe_key = 'file-row-1'), NULL,
             'the API row supersedes the spend-export row for the same day and person');
