@@ -84,7 +84,8 @@ export interface ConsumptionRow {
   model: string | null;
   actor_email: string | null;
   actor_subject: string | null;
-  actor_kind: 'user' | 'service_account' | 'shared_key' | null;
+  /** Principal kind (target-architecture-v3 §4.3); whether a key is shared is a binding, not a kind. */
+  actor_kind: 'user' | 'api_key' | 'service_account' | 'workload_identity' | null;
   input_tokens: number | null;
   output_tokens: number | null;
   cache_read_tokens: number | null;
@@ -146,8 +147,9 @@ function actorIdentity(actor: ApiActor | null | undefined): Pick<ConsumptionRow,
     return { actor_email: email, actor_subject: email ?? actor.user_id ?? null, actor_kind: 'user' };
   }
   if (actor.type === 'service_account_actor') return { actor_email: null, actor_subject: actor.service_account_id ?? null, actor_kind: 'service_account' };
-  if (actor.type === 'api_actor') return { actor_email: null, actor_subject: actor.api_key_id ?? null, actor_kind: 'shared_key' };
-  return { actor_email: null, actor_subject: actor.subject ?? null, actor_kind: 'service_account' };
+  if (actor.type === 'api_actor') return { actor_email: null, actor_subject: actor.api_key_id ?? null, actor_kind: 'api_key' };
+  // federated_actor: a workload authenticated through workload identity federation.
+  return { actor_email: null, actor_subject: actor.subject ?? null, actor_kind: 'workload_identity' };
 }
 
 const day = (iso: string) => iso.slice(0, 10);
