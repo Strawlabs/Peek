@@ -10,12 +10,14 @@ import { canAdminister } from '../lib/security';
 import { formatMoney, formatPct, formatPeriod, type Money } from '../lib/format';
 import { EmptyState, LoadingRows, Meter, Metric, PageHeader, Panel, ShareBar, StatusBadge } from './ui';
 import { btn, table } from './ui/styles';
+import { SetupChecklist } from './SetupChecklist';
+import { useSetupProgress } from '../lib/useSetupProgress';
 
 interface OverviewScreenProps {
   setScreen: (screen: string) => void;
 }
 
-// The subset of the stored pilot report the overview shows (see PilotReportScreen).
+// The subset of the stored verification report the overview shows (see PilotReportScreen).
 interface LatestSnapshot {
   id: string;
   period_start: string;
@@ -67,6 +69,8 @@ export const OverviewScreen: React.FC<OverviewScreenProps> = ({ setScreen }) => 
     return () => { live = false; };
   }, [orgId]);
   const snapshot = latest?.orgId === orgId ? latest.snapshot : undefined;
+  const isAdmin = canAdminister(currentMemberRole);
+  const setup = useSetupProgress(orgId);
 
   const filteredRequests = React.useMemo(() => {
     return requests.filter(r => {
@@ -150,8 +154,19 @@ export const OverviewScreen: React.FC<OverviewScreenProps> = ({ setScreen }) => 
         description="What AI costs, where it goes, and what needs attention, starting from spend reconciled to invoices."
       />
 
-      <ReconciledSpend snapshot={snapshot} canImport={canAdminister(currentMemberRole)} setScreen={setScreen} />
+      {isAdmin && !setup.loading && setup.next && (
+        <SetupChecklist {...setup} setScreen={setScreen} variant="card" />
+      )}
 
+      {!(isAdmin && snapshot === null) && <ReconciledSpend snapshot={snapshot} canImport={isAdmin} setScreen={setScreen} />}
+
+      {requests.length === 0 ? (
+        <p className="flex items-center gap-2 text-body-sm text-on-surface-variant">
+          <Radio aria-hidden className="size-4 shrink-0" />
+          Live gateway telemetry appears here once requests go through the Peek proxy.
+          <button onClick={() => setScreen('sandbox')} className="rounded font-medium text-primary hover:underline">Try the proxy</button>
+        </p>
+      ) : (<>
       <section aria-labelledby="telemetry-heading" className="space-y-4">
         <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
           <div>
@@ -245,11 +260,12 @@ export const OverviewScreen: React.FC<OverviewScreenProps> = ({ setScreen }) => 
       </section>
 
       <RiskAlertsPanel requests={filteredRequests} setScreen={setScreen} />
+      </>)}
     </div>
   );
 };
 
-/* ─── Reconciled spend (latest pilot snapshot) ─── */
+/* ─── Reconciled spend (latest verification) ─── */
 
 const ReconciledSpend: React.FC<{ snapshot: LatestSnapshot | null | undefined; canImport: boolean; setScreen: (s: string) => void }> = ({ snapshot, canImport, setScreen }) => {
   if (snapshot === undefined) return <Panel><LoadingRows rows={4} label="Loading reconciled spend" /></Panel>;
@@ -258,9 +274,9 @@ const ReconciledSpend: React.FC<{ snapshot: LatestSnapshot | null | undefined; c
       <Panel>
         <EmptyState icon={FileCheck2} title="No reconciled period yet"
           action={canImport
-            ? <button onClick={() => setScreen('pilot-import')} className={btn.primary}><Upload aria-hidden className="size-4" /> Import invoices</button>
-            : <button onClick={() => setScreen('pilot-report')} className={btn.secondary}>Open pilot report</button>}>
-          Load invoices and seats, then build a pilot report. Spend shown here always reconciles to the invoices.
+            ? <button onClick={() => setScreen('pilot-import')} className={btn.primary}><Upload aria-hidden className="size-4" /> Upload invoices</button>
+            : <button onClick={() => setScreen('pilot-report')} className={btn.secondary}>Open spend verification</button>}>
+          Upload invoices and usage, then run a verification. Spend shown here always reconciles to your invoices.
         </EmptyState>
       </Panel>
     );
@@ -272,8 +288,8 @@ const ReconciledSpend: React.FC<{ snapshot: LatestSnapshot | null | undefined; c
   return (
     <Panel
       title="Reconciled AI spend"
-      description={`${formatPeriod(snapshot.period_start, snapshot.period_end)} · latest pilot snapshot`}
-      actions={<button onClick={() => setScreen('pilot-report')} className={`${btn.ghost} h-8 text-primary`}>Open report <ArrowRight aria-hidden className="size-4" /></button>}
+      description={`${formatPeriod(snapshot.period_start, snapshot.period_end)} · latest verification`}
+      actions={<button onClick={() => setScreen('pilot-report')} className={`${btn.ghost} h-8 text-primary`}>Open verification <ArrowRight aria-hidden className="size-4" /></button>}
     >
       <div className="grid grid-cols-1 gap-8 lg:grid-cols-5">
         <div className="lg:col-span-2">
@@ -285,9 +301,9 @@ const ReconciledSpend: React.FC<{ snapshot: LatestSnapshot | null | undefined; c
           </div>
           <dl className="mt-6 grid grid-cols-2 gap-x-6 gap-y-4 border-t border-outline-variant pt-4">
             <div>
-              <dt className="text-label-sm text-on-surface-variant">Unassigned</dt>
-              <dd className="num text-body-md font-semibold text-on-surface">{formatPct(r.unassigned.share)} <span className="font-normal text-on-surface-variant">of 20% gate</span></dd>
-              <div className="mt-2"><Meter value={share} threshold={0.2} scaleMax={Math.max(0.4, share * 1.15)} tone={r.gate.unassigned_share_at_most_20pct ? 'positive' : 'negative'} label="Unassigned share against the 20% gate" /></div>
+              <dt className="text-label-sm text-on-surface-variant">Unattributed</dt>
+              <dd className="num text-body-md font-semibold text-on-surface">{formatPct(r.unassigned.share)} <span className="font-normal text-on-surface-variant">of 20% limit</span></dd>
+              <div className="mt-2"><Meter value={share} threshold={0.2} scaleMax={Math.max(0.4, share * 1.15)} tone={r.gate.unassigned_share_at_most_20pct ? 'positive' : 'negative'} label="Unattributed share against the 20% limit" /></div>
             </div>
             <div>
               <dt className="text-label-sm text-on-surface-variant">Idle seats</dt>
@@ -295,7 +311,7 @@ const ReconciledSpend: React.FC<{ snapshot: LatestSnapshot | null | undefined; c
             </div>
             {r.unit_metric && (
               <div className="col-span-2">
-                <dt className="text-label-sm text-on-surface-variant">Fully loaded cost per unit · {r.unit_metric.unit}</dt>
+                <dt className="text-label-sm text-on-surface-variant">All-in cost per outcome · {r.unit_metric.unit}</dt>
                 <dd className="num text-body-md font-semibold text-on-surface">{formatMoney(r.unit_metric.fully_loaded_per_unit, r.currency)}</dd>
               </div>
             )}
