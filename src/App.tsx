@@ -142,6 +142,11 @@ function AppShell() {
     { id: 'signout', name: 'Sign out', icon: LogOut, keywords: 'logout', run: () => { void signOut(); } },
   ], [theme, toggleTheme, signOut]);
 
+  // Each screen starts at the top.
+  useEffect(() => {
+    document.getElementById('main')?.scrollTo({ top: 0 });
+  }, [currentScreen]);
+
   // ⌘K / Ctrl+K opens the command palette.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {

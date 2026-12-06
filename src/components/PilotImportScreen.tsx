@@ -1,6 +1,10 @@
 import React, { useEffect, useState } from 'react';
 import { useAppState } from '../context/StateContext';
 import { supabase } from '../lib/supabase';
+import { Check, CloudUpload, FileSpreadsheet, Inbox, RefreshCw, ShieldCheck, Upload, UserCheck, UserX } from 'lucide-react';
+import { formatDate } from '../lib/format';
+import { EmptyState, InlineAlert, PageHeader, Panel, StatusBadge } from './ui';
+import { btn, table } from './ui/styles';
 
 // S3 pilot: upload provider files through the pilot-import edge function.
 // Owners and admins only (the function and RLS enforce this too).
@@ -102,153 +106,180 @@ export const PilotImportScreen: React.FC = () => {
   const rowsWithErrors = new Set((result?.errors ?? []).filter((i) => i.row).map((i) => i.row)).size;
   const duplicate = result?.status === 'duplicate';
   const accepted = result?.status === 'loaded' || duplicate;
+  const selected = SOURCES.find((s) => s.kind === kind) ?? SOURCES[0];
+  const loadedKinds = new Set(manifests.filter((m) => m.status === 'loaded').map((m) => m.source_kind));
 
   return (
     <div className="space-y-6">
-      <header className="mb-8">
-        <nav className="flex items-center gap-2 text-body-sm text-on-surface-variant mb-2">
-          <span>Pilot</span>
-          <span className="material-symbols-outlined text-[14px]">chevron_right</span>
-          <span className="text-primary font-bold">Import Files</span>
-        </nav>
-        <h2 className="font-headline-lg text-headline-lg text-on-surface">Pilot Import</h2>
-        <p className="font-body-md text-body-md text-on-surface-variant mt-1">
-          Upload invoices first, then the seat inventory, then provider usage exports. Every file is checked against a versioned schema and kept as evidence.
-        </p>
-      </header>
+      <PageHeader
+        eyebrow="Pilot"
+        title="Import files"
+        description="Load invoices first, then the seat inventory, then provider usage exports. Every file is checked against a versioned schema and kept as evidence."
+      />
 
-      <form onSubmit={upload} className="glass-card rounded-xl p-6 space-y-4">
-        <div className="grid grid-cols-1 md:grid-cols-4 gap-3">
-          {SOURCES.map((s, i) => (
-            <button
-              type="button"
-              key={s.kind}
-              onClick={() => setKind(s.kind)}
-              className={`text-left p-4 rounded-lg border transition-all ${kind === s.kind
-                ? 'border-primary bg-primary/10 text-on-surface'
-                : 'border-outline-variant bg-surface-container text-on-surface-variant hover:bg-surface-variant'}`}
-            >
-              <div className="font-label-md text-label-md font-bold">{i + 1}. {s.label}</div>
-              <div className="text-xs mt-1 opacity-80">{s.hint}</div>
-            </button>
-          ))}
-        </div>
-        <div className="flex flex-col md:flex-row gap-3 md:items-center">
-          <input
-            type="file"
-            accept=".csv,.xlsx,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
-            onChange={(e) => setFile(e.target.files?.[0] ?? null)}
-            className="flex-1 bg-surface-container border border-outline-variant rounded-lg px-3 py-2 text-body-sm text-on-surface"
-          />
-          <button
-            type="submit"
-            disabled={!file || busy || !orgId}
-            className="flex items-center justify-center gap-2 bg-primary text-on-primary px-6 py-2 rounded-lg font-label-md text-label-md hover:opacity-90 disabled:opacity-50 transition-all"
-          >
-            <span className="material-symbols-outlined text-[18px]">upload_file</span>
-            {busy ? 'Uploading…' : 'Upload and validate'}
-          </button>
-        </div>
-      </form>
+      <div className="grid grid-cols-1 gap-4 lg:grid-cols-5">
+        <Panel className="lg:col-span-2" title="Sources" description="Pick what you are uploading">
+          <ol role="radiogroup" aria-label="File source" className="space-y-1.5">
+            {SOURCES.map((s, i) => {
+              const on = kind === s.kind;
+              const done = loadedKinds.has(s.kind);
+              return (
+                <li key={s.kind}>
+                  <button
+                    type="button" role="radio" aria-checked={on}
+                    onClick={() => setKind(s.kind)}
+                    className={`flex w-full items-start gap-3 rounded-lg border px-3 py-2.5 text-left transition-colors ${on
+                      ? 'border-primary bg-primary/8'
+                      : 'border-transparent hover:bg-surface-container-high'}`}
+                  >
+                    <span className={`num mt-0.5 grid size-6 shrink-0 place-items-center rounded-full text-label-sm font-semibold ${done
+                      ? 'bg-positive-soft text-positive' : on ? 'bg-primary text-on-primary' : 'bg-surface-container-high text-on-surface-variant'}`}>
+                      {done ? <Check aria-label="Loaded" className="size-3.5" strokeWidth={2.5} /> : i + 1}
+                    </span>
+                    <span className="min-w-0 flex-1">
+                      <span className="flex items-center justify-between gap-2">
+                        <span className="text-label-md font-medium text-on-surface">{s.label}</span>
+                        {done && <span className="text-label-sm text-positive">Loaded</span>}
+                      </span>
+                      <span className="block text-body-sm text-on-surface-variant">{s.hint}</span>
+                    </span>
+                  </button>
+                </li>
+              );
+            })}
+          </ol>
+        </Panel>
 
-      {result && (
-        <section className={`glass-card rounded-xl p-6 space-y-4 border ${accepted ? 'border-emerald-700/40' : 'border-rose-800/40'}`}>
-          <div className="flex flex-wrap items-center gap-3">
-            <span className={`material-symbols-outlined ${accepted ? 'text-emerald-400' : 'text-rose-400'}`}>
-              {accepted ? 'check_circle' : 'error'}
-            </span>
-            <h3 className="font-headline-sm text-headline-sm text-on-surface">
-              {result.file_name ?? 'Upload'}: {result.status ?? 'failed'}
-            </h3>
-            {result.schema_version && <span className="text-xs font-mono text-outline">{result.schema_version}</span>}
-          </div>
-          {result.error && <p className="text-body-sm text-rose-300">{result.error}</p>}
-          {duplicate && (
-            <p className="text-body-sm text-on-surface-variant">
-              This exact file was loaded before, so nothing was added. Changed data needs a new export.
-            </p>
-          )}
-          <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
-            <Stat label="Rows read" value={result.row_count ?? '—'} />
-            {duplicate
-              ? <Stat label="Rows loaded" value="0 (already loaded)" />
-              : <Stat label="Rows accepted" value={accepted ? result.row_count ?? 0 : 0} />}
-            <Stat label="Rows with errors" value={rowsWithErrors} />
-            {SUMMARY_KEYS.filter((k) => typeof result[k] === 'number' && result[k] !== 0).map((k) => (
-              <Stat key={k} label={k.replace(/_/g, ' ')} value={result[k] as number} />
-            ))}
-          </div>
-          <IssueList title="Errors" issues={result.errors ?? []} tone="text-rose-300" />
-          <IssueList title="Warnings" issues={result.warnings ?? []} tone="text-amber-300" />
-        </section>
-      )}
+        <Panel className="lg:col-span-3" title={`Upload ${selected.label.toLowerCase()}`} description={selected.hint}>
+          <form onSubmit={upload} className="space-y-4">
+            <label className={`flex cursor-pointer flex-col items-center justify-center gap-2 rounded-xl border-2 border-dashed px-4 py-8 text-center transition-colors focus-within:border-primary ${file ? 'border-primary/60 bg-primary/5' : 'border-outline-variant hover:border-outline'}`}>
+              {file ? <FileSpreadsheet aria-hidden className="size-7 text-primary" strokeWidth={1.5} /> : <CloudUpload aria-hidden className="size-7 text-outline" strokeWidth={1.5} />}
+              <span className="text-body-md font-medium text-on-surface">{file ? file.name : 'Choose a CSV or XLSX file'}</span>
+              <span className="text-body-sm text-on-surface-variant">{file ? `${(file.size / 1024).toFixed(1)} KB · click to choose another` : 'The file is validated before anything is loaded'}</span>
+              <input
+                type="file"
+                accept=".csv,.xlsx,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+                onChange={(e) => setFile(e.target.files?.[0] ?? null)}
+                className="sr-only"
+              />
+            </label>
+            <div className="flex items-center justify-between gap-3">
+              <p className="flex items-center gap-1.5 text-body-sm text-on-surface-variant">
+                <ShieldCheck aria-hidden className="size-4 shrink-0 text-outline" />
+                Loading the same file twice adds nothing.
+              </p>
+              <button type="submit" disabled={!file || busy || !orgId} className={btn.primary}>
+                {busy ? <RefreshCw aria-hidden className="size-4 animate-spin" /> : <Upload aria-hidden className="size-4" />}
+                {busy ? 'Uploading…' : 'Upload and validate'}
+              </button>
+            </div>
+          </form>
 
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-        <section className="glass-card rounded-xl p-6 space-y-3">
-          <h3 className="font-headline-sm text-headline-sm text-on-surface">Loaded files</h3>
-          {manifests.length === 0 ? (
-            <p className="text-body-sm text-on-surface-variant">No files yet.</p>
-          ) : (
-            <table className="w-full text-body-sm">
-              <thead className="text-xs uppercase text-outline">
-                <tr><th className="text-left py-2">File</th><th className="text-left">Schema</th><th className="text-right">Rows</th><th className="text-right">Status</th></tr>
-              </thead>
-              <tbody>
-                {manifests.map((m) => (
-                  <tr key={m.id} className="border-t border-outline-variant/30">
-                    <td className="py-2 text-on-surface truncate max-w-[200px]">{m.file_name}</td>
-                    <td className="font-mono text-xs text-on-surface-variant">{m.schema_version}</td>
-                    <td className="text-right text-on-surface">{m.row_count ?? '—'}</td>
-                    <td className={`text-right font-bold ${m.status === 'loaded' ? 'text-emerald-400' : 'text-rose-400'}`}>
-                      {m.status}{m.errors?.length ? ` (${m.errors.length})` : ''}
-                    </td>
-                  </tr>
+          {result && (
+            <div aria-live="polite" className="mt-5 space-y-4 border-t border-outline-variant pt-5">
+              <div className="flex flex-wrap items-center gap-2">
+                {accepted
+                  ? <StatusBadge tone={duplicate ? 'neutral' : 'positive'}>{duplicate ? 'Already loaded' : 'Loaded'}</StatusBadge>
+                  : <StatusBadge tone="negative">{result.status ?? 'Failed'}</StatusBadge>}
+                <span className="text-body-md font-medium text-on-surface">{result.file_name ?? 'Upload'}</span>
+                {result.schema_version && <span className="font-mono text-label-sm text-on-surface-variant">{result.schema_version}</span>}
+              </div>
+              {result.error && <InlineAlert tone="negative">{result.error}</InlineAlert>}
+              {duplicate && (
+                <p className="text-body-sm text-on-surface-variant">
+                  This exact file was loaded before, so nothing was added. Changed data needs a new export.
+                </p>
+              )}
+              <dl className="grid grid-cols-2 gap-x-6 gap-y-4 sm:grid-cols-4">
+                <Stat label="Rows read" value={result.row_count ?? '—'} />
+                {duplicate
+                  ? <Stat label="Rows loaded" value="0" />
+                  : <Stat label="Rows accepted" value={accepted ? result.row_count ?? 0 : 0} />}
+                <Stat label="Rows with errors" value={rowsWithErrors} tone={rowsWithErrors ? 'text-negative' : undefined} />
+                {SUMMARY_KEYS.filter((k) => typeof result[k] === 'number' && result[k] !== 0).map((k) => (
+                  <Stat key={k} label={sentence(k)} value={result[k] as number} />
                 ))}
-              </tbody>
-            </table>
+              </dl>
+              <IssueList title="Errors" issues={result.errors ?? []} tone="negative" />
+              <IssueList title="Warnings" issues={result.warnings ?? []} tone="warning" />
+            </div>
           )}
-        </section>
+        </Panel>
+      </div>
 
-        <section className="glass-card rounded-xl p-6 space-y-3">
-          <h3 className="font-headline-sm text-headline-sm text-on-surface">Unmatched identities</h3>
-          <p className="text-body-sm text-on-surface-variant">
-            Users in provider exports that no person in the seat inventory matches by email. Their share of seat fees stays unassigned.
-          </p>
-          {unmatched.length === 0 ? (
-            <p className="text-body-sm text-emerald-400">Every identity is matched.</p>
+      <div className="grid grid-cols-1 gap-4 lg:grid-cols-5">
+        <Panel className="lg:col-span-3" title="Loaded files" description="The 20 most recent, newest first">
+          {manifests.length === 0 ? (
+            <EmptyState compact icon={Inbox} title="No files yet">Start with the invoices.</EmptyState>
           ) : (
-            <ul className="space-y-1">
+            <div className="-mx-5 overflow-x-auto px-5">
+              <table className={`${table.root} min-w-[30rem]`}>
+                <thead className={table.head}>
+                  <tr><th className={`${table.th} text-left`}>File</th><th className={`${table.th} text-left`}>Schema</th><th className={`${table.th} text-right`}>Rows</th><th className={`${table.th} text-right`}>Status</th></tr>
+                </thead>
+                <tbody>
+                  {manifests.map((m) => (
+                    <tr key={m.id} className={table.row}>
+                      <td className={`${table.td} max-w-[16rem]`}>
+                        <div className="truncate text-on-surface" title={m.file_name}>{m.file_name}</div>
+                        <div className="text-label-sm text-on-surface-variant">{formatDate(m.received_at, true)}</div>
+                      </td>
+                      <td className={`${table.td} font-mono text-label-sm text-on-surface-variant`}>{m.schema_version}</td>
+                      <td className={`${table.td} num text-right text-on-surface`}>{m.row_count ?? '—'}</td>
+                      <td className={`${table.td} text-right`}>
+                        {m.status === 'loaded'
+                          ? <StatusBadge tone="positive">Loaded</StatusBadge>
+                          : <StatusBadge tone="negative">{m.status}{m.errors?.length ? ` (${m.errors.length})` : ''}</StatusBadge>}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </Panel>
+
+        <Panel className="lg:col-span-2" title="Unmatched identities"
+          description="Users in provider exports that no person in the seat inventory matches by email. Their share of seat fees stays unassigned.">
+          {unmatched.length === 0 ? (
+            <EmptyState compact icon={UserCheck} title="Every identity is matched" />
+          ) : (
+            <ul className="divide-y divide-outline-variant">
               {unmatched.map((u) => (
-                <li key={u.identity_id} className="flex justify-between text-body-sm border-t border-outline-variant/30 py-1.5">
-                  <span className="text-on-surface font-mono">{u.external_subject}</span>
-                  <span className="text-on-surface-variant">{u.vendor} · {u.consumption_rows} rows</span>
+                <li key={u.identity_id} className="flex items-center justify-between gap-3 py-2.5 text-body-sm">
+                  <span className="flex min-w-0 items-center gap-2">
+                    <UserX aria-hidden className="size-4 shrink-0 text-warning" />
+                    <span className="text-on-surface [overflow-wrap:anywhere]">{u.external_subject}</span>
+                  </span>
+                  <span className="num shrink-0 text-on-surface-variant">{u.vendor} · {u.consumption_rows} rows</span>
                 </li>
               ))}
             </ul>
           )}
-        </section>
+        </Panel>
       </div>
     </div>
   );
 };
 
-const Stat: React.FC<{ label: string; value: React.ReactNode }> = ({ label, value }) => (
-  <div className="bg-surface-container rounded-lg p-3 border border-outline-variant">
-    <div className="text-[11px] uppercase font-bold text-outline">{label}</div>
-    <div className="text-headline-sm font-bold text-on-surface">{value}</div>
+const sentence = (k: string) => { const t = k.replace(/_/g, ' '); return t[0].toUpperCase() + t.slice(1); };
+
+const Stat: React.FC<{ label: string; value: React.ReactNode; tone?: string }> = ({ label, value, tone }) => (
+  <div className="min-w-0">
+    <dt className="text-label-sm text-on-surface-variant">{label}</dt>
+    <dd className={`num text-headline-md font-semibold ${tone ?? 'text-on-surface'}`}>{value}</dd>
   </div>
 );
 
-const IssueList: React.FC<{ title: string; issues: Issue[]; tone: string }> = ({ title, issues, tone }) =>
+const IssueList: React.FC<{ title: string; issues: Issue[]; tone: 'negative' | 'warning' }> = ({ title, issues, tone }) =>
   issues.length === 0 ? null : (
-    <div>
-      <div className="text-xs uppercase font-bold text-outline mb-1">{title}</div>
-      <ul className={`space-y-1 text-body-sm ${tone}`}>
+    <InlineAlert tone={tone} title={`${title} (${issues.length})`}>
+      <ul className="mt-1 space-y-0.5">
         {issues.map((i, n) => (
           <li key={n}>
-            {i.row ? `Row ${i.row}` : ''}{i.column ? ` · ${i.column}` : ''}{i.row || i.column ? ': ' : ''}{i.message}
+            {i.row ? <span className="num font-medium">Row {i.row}</span> : ''}{i.column ? <span className="font-mono text-label-sm"> · {i.column}</span> : ''}{i.row || i.column ? ': ' : ''}{i.message}
           </li>
         ))}
       </ul>
-    </div>
+    </InlineAlert>
   );
