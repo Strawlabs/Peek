@@ -12,10 +12,10 @@ import { btn, table } from './ui/styles';
 // Owners and admins only (the function and RLS enforce this too).
 
 const SOURCES = [
-  { kind: 'generic_invoice_csv', label: 'Invoices', hint: 'Load first: the invoice is the authority for money.' },
-  { kind: 'seat_inventory_csv', label: 'Seat inventory', hint: 'People, teams and who holds which seat (CSV or XLSX).' },
-  { kind: 'claude_team_spend_csv', label: 'Claude Team spend', hint: 'Settings > Analytics > Export spend report.' },
-  { kind: 'chatgpt_workspace_users_csv', label: 'ChatGPT workspace users', hint: 'Admin console > Usage > Export, daily cadence.' },
+  { kind: 'generic_invoice_csv', label: 'Invoices', hint: 'Load first: the invoice is the authority for money.', optional: false },
+  { kind: 'seat_inventory_csv', label: 'Seat inventory', hint: 'People, teams and who holds which seat (CSV or XLSX).', optional: false },
+  { kind: 'claude_team_spend_csv', label: 'Claude Team spend', hint: 'Settings > Analytics > Export spend report.', optional: true },
+  { kind: 'chatgpt_workspace_users_csv', label: 'ChatGPT workspace users', hint: 'Admin console > Usage > Export, daily cadence.', optional: true },
 ] as const;
 
 interface Issue { row?: number; column?: string; message: string }
@@ -76,10 +76,11 @@ export const PilotImportScreen: React.FC<{ setScreen: (screen: string) => void }
         if (!live) return;
         setManifests(m);
         setUnmatched(u);
-        // Until the user picks a source, preselect the first one not loaded yet.
+        // Until the user picks a source, preselect the first required one not loaded yet
+        // (usage exports are optional: Anthropic usage can be synced instead).
         if (!kindChosen.current) {
           const loaded = new Set(m.filter((x) => x.status === 'loaded').map((x) => x.source_kind));
-          const first = SOURCES.find((x) => !loaded.has(x.kind));
+          const first = SOURCES.find((x) => !x.optional && !loaded.has(x.kind));
           if (first) setKind(first.kind);
         }
       });
@@ -109,6 +110,7 @@ export const PilotImportScreen: React.FC<{ setScreen: (screen: string) => void }
     }
     setResult(res);
     setBusy(false);
+    if (res.status === 'loaded' || res.status === 'duplicate') setFile(null);
     refresh();
   };
 
@@ -136,7 +138,14 @@ export const PilotImportScreen: React.FC<{ setScreen: (screen: string) => void }
               const on = kind === s.kind;
               const done = loadedKinds.has(s.kind);
               return (
-                <li key={s.kind}>
+                <React.Fragment key={s.kind}>
+                {s.optional && !SOURCES[i - 1]?.optional && (
+                  <li className="px-3 pb-1 pt-3 text-label-sm text-on-surface-variant">
+                    <span className="font-medium text-on-surface">Usage exports, optional.</span>{' '}
+                    Connecting Anthropic syncs Claude usage instead.
+                  </li>
+                )}
+                <li>
                   <button
                     type="button" role="radio" aria-checked={on}
                     onClick={() => { kindChosen.current = true; setKind(s.kind); }}
@@ -157,6 +166,7 @@ export const PilotImportScreen: React.FC<{ setScreen: (screen: string) => void }
                     </span>
                   </button>
                 </li>
+                </React.Fragment>
               );
             })}
           </ol>
@@ -172,9 +182,11 @@ export const PilotImportScreen: React.FC<{ setScreen: (screen: string) => void }
                 type="file"
                 accept=".csv,.xlsx,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
                 onChange={(e) => setFile(e.target.files?.[0] ?? null)}
+                onClick={(e) => { e.currentTarget.value = ''; }}
                 className="sr-only"
               />
             </label>
+            {file && <FilePreview key={`${file.name}-${file.size}-${file.lastModified}`} file={file} />}
             <div className="flex items-center justify-between gap-3">
               <p className="flex items-center gap-1.5 text-body-sm text-on-surface-variant">
                 <ShieldCheck aria-hidden className="size-4 shrink-0 text-outline" />
@@ -295,3 +307,74 @@ const IssueList: React.FC<{ title: string; issues: Issue[]; tone: 'negative' | '
       </ul>
     </InlineAlert>
   );
+
+// A quick look at the file before it is uploaded: the first rows, empty columns hidden.
+// Read in the browser only; nothing is sent until "Upload and validate".
+const PREVIEW_ROWS = 5;
+
+function parseCsv(text: string): string[][] {
+  const rows: string[][] = [];
+  let row: string[] = [], cell = '', quoted = false;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (quoted) {
+      if (c === '"' && text[i + 1] === '"') { cell += '"'; i++; }
+      else if (c === '"') quoted = false;
+      else cell += c;
+    } else if (c === '"') quoted = true;
+    else if (c === ',') { row.push(cell); cell = ''; }
+    else if (c === '\n' || c === '\r') {
+      if (c === '\r' && text[i + 1] === '\n') i++;
+      row.push(cell); cell = '';
+      if (row.some((v) => v.trim() !== '')) rows.push(row);
+      row = [];
+    } else cell += c;
+  }
+  row.push(cell);
+  if (row.some((v) => v.trim() !== '')) rows.push(row);
+  return rows;
+}
+
+const FilePreview: React.FC<{ file: File }> = ({ file }) => {
+  const [rows, setRows] = useState<string[][] | null>(null);
+  const isCsv = /\.csv$/i.test(file.name) || file.type === 'text/csv';
+
+  useEffect(() => {
+    let live = true;
+    if (!isCsv) return;
+    file.text().then((t) => { if (live) setRows(parseCsv(t.replace(/^\uFEFF/, ''))); }).catch(() => { if (live) setRows([]); });
+    return () => { live = false; };
+  }, [file, isCsv]);
+
+  if (!isCsv) return <p className="text-body-sm text-on-surface-variant">Spreadsheet preview isn't available; Peek reads the first sheet when you upload.</p>;
+  if (!rows || rows.length === 0) return null;
+
+  const [header, ...body] = rows;
+  const sample = body.slice(0, PREVIEW_ROWS);
+  const cols = header.map((_, i) => i).filter((i) => sample.some((r) => (r[i] ?? '').trim() !== ''));
+
+  return (
+    <figure className="rounded-lg border border-outline-variant">
+      <figcaption className="flex items-baseline justify-between gap-3 border-b border-outline-variant px-3 py-2">
+        <span className="text-label-md font-medium text-on-surface">What's in this file</span>
+        <span className="num text-label-sm text-on-surface-variant">
+          First {sample.length} of {body.length.toLocaleString()} rows · {cols.length} of {header.length} columns shown
+        </span>
+      </figcaption>
+      <div className="custom-scrollbar max-h-64 overflow-auto">
+        <table className="w-full text-left text-label-sm">
+          <thead className="sticky top-0 bg-surface-container-high">
+            <tr>{cols.map((i) => <th key={i} scope="col" className="whitespace-nowrap px-3 py-1.5 font-medium text-on-surface-variant">{header[i]}</th>)}</tr>
+          </thead>
+          <tbody>
+            {sample.map((r, ri) => (
+              <tr key={ri} className="border-t border-outline-variant/60">
+                {cols.map((i) => <td key={i} className="max-w-56 truncate whitespace-nowrap px-3 py-1.5 text-on-surface" title={r[i]}>{r[i]}</td>)}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </figure>
+  );
+};
