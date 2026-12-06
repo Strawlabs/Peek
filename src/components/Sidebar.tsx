@@ -90,7 +90,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ currentScreen, setScreen, mobi
         <nav aria-label="Main" onKeyDown={onKeyDown} className="custom-scrollbar flex-1 min-h-0 overflow-y-auto px-3 pb-4">
           {groups.map((group) => {
             const containsCurrent = group.items.some((i) => i.id === currentScreen);
-            const open = !group.collapsible || containsCurrent || openGroups[group.id];
+            const open = !group.collapsible || containsCurrent || !!openGroups[group.id];
             const headingId = `nav-group-${group.id}`;
             return (
               <div key={group.id} role="group" aria-labelledby={group.label ? headingId : undefined} className="mt-4 first:mt-1">
