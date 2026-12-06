@@ -1,14 +1,50 @@
 import React from 'react';
+import type { LucideIcon } from 'lucide-react';
+import {
+  ArrowRight, Ban, CircleCheck, Download, FileCheck2, Gauge, Info, Radio, ShieldAlert, ShieldCheck, TriangleAlert, Upload,
+  CircleDollarSign, FileWarning,
+} from 'lucide-react';
 import { useAppState } from '../context/StateContext';
+import { supabase } from '../lib/supabase';
+import { canAdminister } from '../lib/security';
+import { formatMoney, formatPct, formatPeriod, type Money } from '../lib/format';
+import { EmptyState, LoadingRows, Meter, Metric, PageHeader, Panel, ShareBar, StatusBadge } from './ui';
+import { btn, table } from './ui/styles';
 
 interface OverviewScreenProps {
   setScreen: (screen: string) => void;
 }
 
+// The subset of the stored pilot report the overview shows (see PilotReportScreen).
+interface LatestSnapshot {
+  id: string;
+  period_start: string;
+  period_end: string;
+  report: {
+    currency: string;
+    totals: { invoice_total: Money; billed_cost: Money };
+    by_vendor: { vendor: string; cost: Money }[];
+    unassigned: { cost: Money; share: Money | null };
+    idle_seats: { status: string }[];
+    unit_metric: null | { unit: string; fully_loaded_per_unit: Money };
+    gate: { reconciled_to_the_cent: boolean; unassigned_share_at_most_20pct: boolean };
+  };
+}
+
+const RANGES = [
+  { id: '7d', label: '7 days' },
+  { id: '30d', label: '30 days' },
+  { id: 'all', label: 'All time' },
+] as const;
+type Range = typeof RANGES[number]['id'];
+const DAY = 24 * 60 * 60 * 1000;
+
 export const OverviewScreen: React.FC<OverviewScreenProps> = ({ setScreen }) => {
-  const { requests, policies, recommendations } = useAppState();
+  const { requests, policies, recommendations, currentOrganization, currentMemberRole } = useAppState();
+  const orgId = currentOrganization.id;
   const [toast, setToast] = React.useState<{ message: string; type: 'success' | 'info' } | null>(null);
-  const [timeRange, setTimeRange] = React.useState<'30d' | '7d' | 'all'>('30d');
+  const [timeRange, setTimeRange] = React.useState<Range>('30d');
+  const [latest, setLatest] = React.useState<{ orgId: string; snapshot: LatestSnapshot | null } | null>(null);
 
   const showToast = (message: string, type: 'success' | 'info') => {
     setToast({ message, type });
@@ -17,10 +53,25 @@ export const OverviewScreen: React.FC<OverviewScreenProps> = ({ setScreen }) => 
 
   const [now] = React.useState(() => Date.now());
 
+  // Latest stored pilot snapshot: the reconciled, invoice-backed view of spend.
+  React.useEffect(() => {
+    let live = true;
+    if (orgId) {
+      void supabase.from('report_snapshot')
+        .select('id, period_start, period_end, report')
+        .eq('org_id', orgId).order('created_at', { ascending: false }).limit(1)
+        .then(({ data }) => {
+          if (live) setLatest({ orgId, snapshot: ((data ?? [])[0] as LatestSnapshot | undefined) ?? null });
+        });
+    }
+    return () => { live = false; };
+  }, [orgId]);
+  const snapshot = latest?.orgId === orgId ? latest.snapshot : undefined;
+
   const filteredRequests = React.useMemo(() => {
     return requests.filter(r => {
       if (timeRange === 'all') return true;
-      const daysInMs = (timeRange === '30d' ? 30 : 7) * 24 * 60 * 60 * 1000;
+      const daysInMs = (timeRange === '30d' ? 30 : 7) * DAY;
       return (now - r.timestamp) <= daysInMs;
     });
   }, [requests, timeRange, now]);
@@ -30,9 +81,21 @@ export const OverviewScreen: React.FC<OverviewScreenProps> = ({ setScreen }) => 
   const activePolicies = policies.filter(p => p.active).length;
   const activeRecsCount = recommendations.filter(r => r.status === 'active').length;
 
-  const averageLatency = totalRequests > 0 
-    ? filteredRequests.reduce((sum, r) => sum + r.latency, 0) / totalRequests 
+  const averageLatency = totalRequests > 0
+    ? filteredRequests.reduce((sum, r) => sum + r.latency, 0) / totalRequests
     : 0;
+
+  // Daily buckets for the sparklines (last 7 or 30 days; "all" shows the last 30).
+  const daily = React.useMemo(() => {
+    const days = timeRange === '7d' ? 7 : 30;
+    const cost = new Array(days).fill(0) as number[];
+    const count = new Array(days).fill(0) as number[];
+    for (const r of filteredRequests) {
+      const age = Math.floor((now - r.timestamp) / DAY);
+      if (age >= 0 && age < days) { cost[days - 1 - age] += r.cost; count[days - 1 - age] += 1; }
+    }
+    return { cost, count };
+  }, [filteredRequests, timeRange, now]);
 
   const latestRequests = [...filteredRequests]
     .sort((a, b) => b.timestamp - a.timestamp)
@@ -62,8 +125,8 @@ export const OverviewScreen: React.FC<OverviewScreenProps> = ({ setScreen }) => 
     showToast(`Exported ${filteredRequests.length} records to CSV.`, 'success');
   };
 
-  const toggleTimeRange = () => {
-    const next = timeRange === '30d' ? '7d' : timeRange === '7d' ? 'all' : '30d';
+  const changeTimeRange = (next: Range) => {
+    if (next === timeRange) return;
     setTimeRange(next);
     showToast(`Date range updated to ${next === '30d' ? 'Last 30 Days' : next === '7d' ? 'Last 7 Days' : 'All Time'}.`, 'info');
   };
@@ -72,175 +135,202 @@ export const OverviewScreen: React.FC<OverviewScreenProps> = ({ setScreen }) => 
 
   return (
     <div className="space-y-6">
-      {/* Toast Notification */}
       {toast && (
-        <div className={`fixed bottom-6 right-6 z-50 flex items-start gap-3 px-5 py-4 rounded-xl shadow-2xl border text-sm font-medium max-w-sm animate-slide-in ${
-          toast.type === 'success' ? 'bg-emerald-950/90 border-emerald-700/50 text-emerald-200' :
-          'bg-cyan-950/90 border-cyan-700/50 text-cyan-200'
-        }`}>
-          {toast.type === 'success' ? '✅ ' : 'ℹ️ '}
+        <div role="status" className="fixed bottom-6 right-6 z-50 flex max-w-sm items-start gap-3 rounded-xl bg-surface-container-lowest px-4 py-3 text-body-sm text-on-surface shadow-[var(--shadow-overlay)]">
+          {toast.type === 'success'
+            ? <CircleCheck aria-hidden className="mt-0.5 size-4 shrink-0 text-positive" />
+            : <Info aria-hidden className="mt-0.5 size-4 shrink-0 text-primary" />}
           {toast.message}
         </div>
       )}
 
-      <header className="mb-8 flex flex-col md:flex-row justify-between items-start md:items-end gap-4">
-        <div>
-          <nav className="flex items-center gap-2 text-body-sm text-on-surface-variant mb-2">
-            <span>Peek</span>
-            <span className="material-symbols-outlined text-[14px]">chevron_right</span>
-            <span className="text-primary font-bold">Executive Overview</span>
-          </nav>
-          <h2 className="font-headline-lg text-headline-lg text-on-surface">Enterprise AI Intelligence Overview</h2>
-          <p className="font-body-md text-body-md text-on-surface-variant mt-1">
-            Understand where AI is being used, what it costs, what value it creates, and what actions require attention.
-          </p>
-        </div>
-        <div className="flex gap-4">
-          <button onClick={handleExportCSV} className="flex items-center gap-2 border border-outline-variant px-4 py-2 rounded-lg font-label-md text-label-md text-on-surface hover:bg-surface-variant transition-all">
-            <span className="material-symbols-outlined text-[18px]">download</span> Export Report
-          </button>
-          <button onClick={toggleTimeRange} className="flex items-center gap-2 bg-primary text-on-primary px-4 py-2 rounded-lg font-label-md text-label-md hover:opacity-90 transition-all shadow-md shadow-primary/10 w-44 justify-center">
-            <span className="material-symbols-outlined text-[18px]">calendar_today</span> {timeRangeLabel}
-          </button>
-        </div>
-      </header>
+      <PageHeader
+        eyebrow="Overview"
+        title="AI spend at a glance"
+        description="What AI costs, where it goes, and what needs attention, starting from spend reconciled to invoices."
+      />
 
-      {/* Stats Bento Grid */}
-      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6">
-        <div className="glass-card rounded-xl p-6 flex flex-col justify-between h-36">
+      <ReconciledSpend snapshot={snapshot} canImport={canAdminister(currentMemberRole)} setScreen={setScreen} />
+
+      <section aria-labelledby="telemetry-heading" className="space-y-4">
+        <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
           <div>
-            <span className="text-[10px] font-bold text-outline uppercase tracking-wider">TOTAL SPEND ({timeRange})</span>
-            <h3 className="text-headline-lg text-primary font-bold mt-1">
-              ${totalCost.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 4 })}
-            </h3>
+            <h2 id="telemetry-heading" className="text-headline-md font-semibold text-on-surface">Gateway telemetry</h2>
+            <p className="text-body-sm text-on-surface-variant">Requests routed through the Peek proxy · {timeRangeLabel.toLowerCase()}</p>
           </div>
-          <span onClick={() => setScreen('spend')} className="text-xs text-primary font-bold hover:underline cursor-pointer flex items-center gap-1">
-            Analyze Spend <span className="material-symbols-outlined text-[14px]">arrow_forward</span>
-          </span>
+          <div className="flex items-center gap-2">
+            <div role="radiogroup" aria-label="Date range" className="inline-flex rounded-lg bg-surface-container-high p-0.5">
+              {RANGES.map((r) => (
+                <button key={r.id} role="radio" aria-checked={timeRange === r.id} onClick={() => changeTimeRange(r.id)}
+                  className={`h-8 rounded-md px-3 text-label-md font-medium transition-colors ${timeRange === r.id ? 'bg-surface-container text-on-surface shadow-[var(--shadow-panel)]' : 'text-on-surface-variant hover:text-on-surface'}`}>
+                  {r.label}
+                </button>
+              ))}
+            </div>
+            <button onClick={handleExportCSV} className={btn.secondary}>
+              <Download aria-hidden className="size-4" /> Export CSV
+            </button>
+          </div>
         </div>
 
-        <div className="glass-card rounded-xl p-6 flex flex-col justify-between h-36">
-          <div>
-            <span className="text-[10px] font-bold text-outline uppercase tracking-wider">TOTAL REQUESTS</span>
-            <h3 className="text-headline-lg text-on-surface font-bold mt-1">
-              {totalRequests.toLocaleString()}
-            </h3>
-          </div>
-          <span onClick={() => setScreen('tba')} className="text-xs text-primary font-bold hover:underline cursor-pointer flex items-center gap-1">
-            View Performance <span className="material-symbols-outlined text-[14px]">arrow_forward</span>
-          </span>
+        <div className="grid grid-cols-1 divide-y divide-outline-variant rounded-xl border border-outline-variant bg-surface-container sm:grid-cols-2 sm:divide-y-0 lg:grid-cols-4 lg:divide-x">
+          <MetricCell onClick={() => setScreen('spend')} cta="Analyze spend">
+            <Metric label="Spend" value={`$${totalCost.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 4 })}`} spark={totalRequests ? daily.cost : undefined} />
+          </MetricCell>
+          <MetricCell onClick={() => setScreen('tba')} cta="View performance">
+            <Metric label="Requests" value={totalRequests.toLocaleString()} spark={totalRequests ? daily.count : undefined} />
+          </MetricCell>
+          <MetricCell onClick={() => setScreen('governance')} cta="Manage rules">
+            <Metric label="Active policies" value={<>{activePolicies}<span className="text-on-surface-variant font-normal"> / {policies.length}</span></>} />
+          </MetricCell>
+          <MetricCell onClick={() => setScreen('intelligence')} cta="Optimize now">
+            <Metric label="Open recommendations" value={activeRecsCount.toLocaleString()} />
+          </MetricCell>
         </div>
 
-        <div className="glass-card rounded-xl p-6 flex flex-col justify-between h-36">
-          <div>
-            <span className="text-[10px] font-bold text-outline uppercase tracking-wider">ACTIVE POLICIES</span>
-            <h3 className="text-headline-lg text-emerald-400 font-bold mt-1">
-              {activePolicies} / {policies.length}
-            </h3>
-          </div>
-          <span onClick={() => setScreen('governance')} className="text-xs text-primary font-bold hover:underline cursor-pointer flex items-center gap-1">
-            Manage Rules <span className="material-symbols-outlined text-[14px]">arrow_forward</span>
-          </span>
-        </div>
-
-        <div className="glass-card rounded-xl p-6 flex flex-col justify-between h-36">
-          <div>
-            <span className="text-[10px] font-bold text-outline uppercase tracking-wider">PENDING ACTIONS</span>
-            <h3 className="text-headline-lg text-tertiary font-bold mt-1">
-              {activeRecsCount} Recommendations
-            </h3>
-          </div>
-          <span onClick={() => setScreen('intelligence')} className="text-xs text-primary font-bold hover:underline cursor-pointer flex items-center gap-1">
-            Optimize Now <span className="material-symbols-outlined text-[14px]">arrow_forward</span>
-          </span>
-        </div>
-      </div>
-
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-        {/* Recent Telemetry */}
-        <div className="lg:col-span-2 glass-card rounded-xl p-6 space-y-4">
-          <h3 className="font-headline-sm text-headline-sm text-on-surface">Recent Telemetry Activity</h3>
-          <div className="overflow-x-auto">
-            <table className="w-full text-left border-collapse">
-              <thead>
-                <tr className="border-b border-outline-variant text-[11px] text-outline font-bold uppercase">
-                  <th className="py-2">Time</th>
-                  <th className="py-2">Account / User</th>
-                  <th className="py-2">Team & Workflow</th>
-                  <th className="py-2">Model</th>
-                  <th className="py-2 text-right">Cost</th>
-                  <th className="py-2">Status</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-outline-variant/30 text-body-sm text-on-surface-variant">
-                {latestRequests.map((r) => {
-                  const dateStr = new Date(r.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-                  return (
-                    <tr key={r.id} className="hover:bg-surface-variant/20 transition-colors">
-                      <td className="py-3 font-mono">{dateStr}</td>
-                      <td className="py-3 font-bold text-xs text-on-surface">{r.customer || 'Default User'}</td>
-                      <td className="py-3">
-                        <div className="text-xs font-bold text-on-surface">{r.team}</div>
-                        <div className="text-[10px] text-on-surface-variant">{r.workflow}</div>
-                      </td>
-                      <td className="py-3 font-mono text-xs">{r.provider}/{r.model}</td>
-                      <td className="py-3 text-right font-mono">${r.cost.toFixed(4)}</td>
-                      <td className="py-3">
-                        <span className={`px-2 py-0.5 rounded text-[10px] font-bold ${
-                          r.status.includes('Leak') || r.status.includes('Blocked') 
-                            ? 'bg-rose-950 text-rose-300 border border-rose-800'
-                            : r.status.includes('Flagged') 
-                            ? 'bg-amber-950 text-amber-300 border border-amber-800'
-                            : r.status === 'High Cost' 
-                            ? 'bg-cyan-950 text-cyan-300 border border-cyan-800'
-                            : 'bg-emerald-950/40 text-emerald-400 border border-emerald-800/30'
-                        }`}>
-                          {r.status}
-                        </span>
-                      </td>
+        <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
+          <Panel className="lg:col-span-2" title="Recent activity"
+            actions={<button onClick={() => setScreen('sandbox')} className={`${btn.ghost} h-8 text-primary`}>Test live proxy <ArrowRight aria-hidden className="size-4" /></button>}>
+            {latestRequests.length === 0 ? (
+              <EmptyState compact icon={Radio} title="No gateway traffic in this range">
+                Route a request through the proxy to see live cost, latency and policy results here.
+              </EmptyState>
+            ) : (
+              <div className="-mx-5 overflow-x-auto px-5">
+                <table className={`${table.root} min-w-[36rem] text-left`}>
+                  <thead className={table.head}>
+                    <tr>
+                      <th className={table.th}>Time</th>
+                      <th className={table.th}>Account / user</th>
+                      <th className={table.th}>Team & workflow</th>
+                      <th className={table.th}>Model</th>
+                      <th className={`${table.th} text-right`}>Cost</th>
+                      <th className={`${table.th} text-right`}>Status</th>
                     </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
-          <button onClick={() => setScreen('sandbox')} className="w-full py-2 bg-surface-container hover:bg-surface-variant text-primary text-xs font-bold rounded-lg border border-primary/10 transition-all">
-            Test Live Proxy Telemetry
-          </button>
-        </div>
-
-        {/* Quick Insights */}
-        <div className="glass-card rounded-xl p-6 space-y-4">
-          <h3 className="font-headline-sm text-headline-sm text-on-surface">Key AI Insights</h3>
-          <div className="space-y-3">
-            <div className="p-3 bg-surface-container rounded-lg border border-outline-variant">
-              <div className="flex items-center gap-2 text-primary">
-                <span className="material-symbols-outlined text-[20px]">speed</span>
-                <span className="text-body-md font-bold">Average Latency</span>
+                  </thead>
+                  <tbody className="text-on-surface-variant">
+                    {latestRequests.map((r) => (
+                      <tr key={r.id} className={table.row}>
+                        <td className={`${table.td} num`}>{new Date(r.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</td>
+                        <td className={`${table.td} text-on-surface`}>{r.customer || 'Default User'}</td>
+                        <td className={table.td}>
+                          <div className="text-on-surface">{r.team}</div>
+                          <div className="text-label-sm">{r.workflow}</div>
+                        </td>
+                        <td className={`${table.td} font-mono text-label-sm`}>{r.provider}/{r.model}</td>
+                        <td className={`${table.td} num text-right text-on-surface`}>${r.cost.toFixed(4)}</td>
+                        <td className={`${table.td} text-right`}>
+                          <StatusBadge tone={
+                            r.status.includes('Leak') || r.status.includes('Blocked') ? 'negative'
+                              : r.status.includes('Flagged') ? 'warning'
+                                : r.status === 'High Cost' ? 'accent' : 'positive'
+                          }>{r.status}</StatusBadge>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
               </div>
-              <p className="text-xl font-bold text-on-surface mt-1">{averageLatency.toFixed(2)}s</p>
-              <p className="text-xs text-on-surface-variant mt-1">Across {timeRangeLabel.toLowerCase()} of production data flow.</p>
-            </div>
+            )}
+          </Panel>
 
-            <div className="p-3 bg-surface-container rounded-lg border border-outline-variant">
-              <div className="flex items-center gap-2 text-amber-400">
-                <span className="material-symbols-outlined text-[20px]">warning</span>
-                <span className="text-body-md font-bold">Security Breaches Blocked</span>
-              </div>
-              <p className="text-xl font-bold text-on-surface mt-1">
-                {filteredRequests.filter(r => r.status.includes('Blocked')).length} Requests
-              </p>
-              <p className="text-xs text-on-surface-variant mt-1">PII leakage prevented by Gateway rules.</p>
+          <Panel title="Key insights">
+            <div className="space-y-5">
+              <Insight icon={Gauge} label="Average latency" value={`${averageLatency.toFixed(2)}s`} detail={`Across ${timeRangeLabel.toLowerCase()} of production data flow.`} />
+              <Insight icon={ShieldCheck} label="Security breaches blocked"
+                value={`${filteredRequests.filter(r => r.status.includes('Blocked')).length} requests`} detail="PII leakage prevented by Gateway rules." />
             </div>
-          </div>
+          </Panel>
         </div>
-      </div>
+      </section>
 
-      {/* ─── Risk Alerts Panel (Task 6) ─── */}
       <RiskAlertsPanel requests={filteredRequests} setScreen={setScreen} />
     </div>
   );
 };
+
+/* ─── Reconciled spend (latest pilot snapshot) ─── */
+
+const ReconciledSpend: React.FC<{ snapshot: LatestSnapshot | null | undefined; canImport: boolean; setScreen: (s: string) => void }> = ({ snapshot, canImport, setScreen }) => {
+  if (snapshot === undefined) return <Panel><LoadingRows rows={4} label="Loading reconciled spend" /></Panel>;
+  if (snapshot === null) {
+    return (
+      <Panel>
+        <EmptyState icon={FileCheck2} title="No reconciled period yet"
+          action={canImport
+            ? <button onClick={() => setScreen('pilot-import')} className={btn.primary}><Upload aria-hidden className="size-4" /> Import invoices</button>
+            : <button onClick={() => setScreen('pilot-report')} className={btn.secondary}>Open pilot report</button>}>
+          Load invoices and seats, then build a pilot report. Spend shown here always reconciles to the invoices.
+        </EmptyState>
+      </Panel>
+    );
+  }
+  const r = snapshot.report;
+  const money = (v: Money | null | undefined) => formatMoney(v, r.currency, 2);
+  const share = Number(r.unassigned.share ?? 0);
+  const idle = r.idle_seats.filter((s) => s.status === 'idle').length;
+  return (
+    <Panel
+      title="Reconciled AI spend"
+      description={`${formatPeriod(snapshot.period_start, snapshot.period_end)} · latest pilot snapshot`}
+      actions={<button onClick={() => setScreen('pilot-report')} className={`${btn.ghost} h-8 text-primary`}>Open report <ArrowRight aria-hidden className="size-4" /></button>}
+    >
+      <div className="grid grid-cols-1 gap-8 lg:grid-cols-5">
+        <div className="lg:col-span-2">
+          <Metric size="lg" label="Invoice total" value={money(r.totals.invoice_total)} />
+          <div className="mt-2">
+            {r.gate.reconciled_to_the_cent
+              ? <StatusBadge tone="positive">Charges match invoices to the cent</StatusBadge>
+              : <StatusBadge tone="negative">Charges do not match invoices</StatusBadge>}
+          </div>
+          <dl className="mt-6 grid grid-cols-2 gap-x-6 gap-y-4 border-t border-outline-variant pt-4">
+            <div>
+              <dt className="text-label-sm text-on-surface-variant">Unassigned</dt>
+              <dd className="num text-body-md font-semibold text-on-surface">{formatPct(r.unassigned.share)} <span className="font-normal text-on-surface-variant">of 20% gate</span></dd>
+              <div className="mt-2"><Meter value={share} threshold={0.2} scaleMax={Math.max(0.4, share * 1.15)} tone={r.gate.unassigned_share_at_most_20pct ? 'positive' : 'negative'} label="Unassigned share against the 20% gate" /></div>
+            </div>
+            <div>
+              <dt className="text-label-sm text-on-surface-variant">Idle seats</dt>
+              <dd className="num text-body-md font-semibold text-on-surface">{idle}</dd>
+            </div>
+            {r.unit_metric && (
+              <div className="col-span-2">
+                <dt className="text-label-sm text-on-surface-variant">Fully loaded cost per unit · {r.unit_metric.unit}</dt>
+                <dd className="num text-body-md font-semibold text-on-surface">{formatMoney(r.unit_metric.fully_loaded_per_unit, r.currency)}</dd>
+              </div>
+            )}
+          </dl>
+        </div>
+        <div className="lg:col-span-3">
+          <h3 className="mb-3 text-label-md font-medium text-on-surface-variant">By vendor</h3>
+          <ShareBar rows={r.by_vendor.map((v) => ({ name: v.vendor, value: Number(v.cost), display: money(v.cost) }))} label="Reconciled spend by vendor" />
+        </div>
+      </div>
+    </Panel>
+  );
+};
+
+const MetricCell: React.FC<{ children: React.ReactNode; onClick: () => void; cta: string }> = ({ children, onClick, cta }) => (
+  <div className="flex flex-col justify-between gap-3 p-5">
+    {children}
+    <button onClick={onClick} className="inline-flex w-fit items-center gap-1 rounded text-label-md font-medium text-primary hover:underline">
+      {cta} <ArrowRight aria-hidden className="size-3.5" />
+    </button>
+  </div>
+);
+
+const Insight: React.FC<{ icon: LucideIcon; label: string; value: string; detail: string }> = ({ icon: Icon, label, value, detail }) => (
+  <div className="flex gap-3">
+    <div className="grid size-8 shrink-0 place-items-center rounded-lg bg-surface-container-high text-on-surface-variant">
+      <Icon aria-hidden className="size-4" />
+    </div>
+    <div className="min-w-0">
+      <div className="text-label-md text-on-surface-variant">{label}</div>
+      <div className="num text-headline-md font-semibold text-on-surface">{value}</div>
+      <div className="text-body-sm text-on-surface-variant">{detail}</div>
+    </div>
+  </div>
+);
 
 /* ─── Risk Alerts Panel ─── */
 const RiskAlertsPanel: React.FC<{
@@ -256,7 +346,7 @@ const RiskAlertsPanel: React.FC<{
     {
       id: 'risk-pii',
       severity: 'critical' as const,
-      icon: 'privacy_tip',
+      icon: ShieldAlert,
       title: 'PII Exposure Events Detected',
       count: piiLeaks.length,
       detail: `${piiLeaks.length} request${piiLeaks.length !== 1 ? 's' : ''} flagged for PII leakage (SSN, email, credit card patterns) in prompt payloads.`,
@@ -266,7 +356,7 @@ const RiskAlertsPanel: React.FC<{
     {
       id: 'risk-block',
       severity: 'critical' as const,
-      icon: 'block',
+      icon: Ban,
       title: 'Gateway Blocked Requests',
       count: blocked.length,
       detail: `${blocked.length} request${blocked.length !== 1 ? 's' : ''} rejected by Gateway policy enforcement before reaching downstream providers.`,
@@ -276,7 +366,7 @@ const RiskAlertsPanel: React.FC<{
     {
       id: 'risk-model',
       severity: 'warning' as const,
-      icon: 'policy',
+      icon: FileWarning,
       title: 'Model Restriction Violations',
       count: modelViolations.length,
       detail: `${modelViolations.length} request${modelViolations.length !== 1 ? 's' : ''} used non-approved models in restricted environments.`,
@@ -286,7 +376,7 @@ const RiskAlertsPanel: React.FC<{
     {
       id: 'risk-cost',
       severity: 'info' as const,
-      icon: 'attach_money',
+      icon: CircleDollarSign,
       title: 'High-Cost Requests Logged',
       count: highCost.length,
       detail: `${highCost.length} request${highCost.length !== 1 ? 's' : ''} exceeded the per-request cost threshold. Review model selection.`,
@@ -297,89 +387,52 @@ const RiskAlertsPanel: React.FC<{
 
   if (alerts.length === 0) {
     return (
-      <div className="glass-card rounded-xl p-6 flex items-center gap-4">
-        <span className="material-symbols-outlined text-emerald-400 text-[40px]">shield</span>
+      <div className="flex items-center gap-3 rounded-xl border border-outline-variant bg-surface-container px-5 py-4">
+        <ShieldCheck aria-hidden className="size-5 shrink-0 text-positive" />
         <div>
-          <h3 className="font-headline-sm text-headline-sm text-on-surface">All Systems Nominal</h3>
-          <p className="text-body-sm text-on-surface-variant mt-1">No active risk alerts. Gateway policies are operating within expected parameters.</p>
+          <h3 className="text-label-md font-semibold text-on-surface">All systems nominal</h3>
+          <p className="text-body-sm text-on-surface-variant">No active risk alerts. Gateway policies are operating within expected parameters.</p>
         </div>
       </div>
     );
   }
 
-  const severityStyles = {
-    critical: {
-      border: 'border-rose-800/40',
-      bg: 'bg-rose-950/20',
-      badge: 'bg-rose-950/50 text-rose-400 border-rose-800/40',
-      icon: 'text-rose-400',
-      dot: 'bg-rose-400 animate-pulse',
-    },
-    warning: {
-      border: 'border-amber-800/40',
-      bg: 'bg-amber-950/20',
-      badge: 'bg-amber-950/50 text-amber-400 border-amber-800/40',
-      icon: 'text-amber-400',
-      dot: 'bg-amber-400',
-    },
-    info: {
-      border: 'border-cyan-800/40',
-      bg: 'bg-cyan-950/20',
-      badge: 'bg-cyan-950/50 text-cyan-400 border-cyan-800/40',
-      icon: 'text-cyan-400',
-      dot: 'bg-cyan-400',
-    },
-  };
+  const tone = { critical: 'negative', warning: 'warning', info: 'accent' } as const;
+  const iconTone = { critical: 'text-negative', warning: 'text-warning', info: 'text-primary' } as const;
 
   return (
-    <div className="space-y-4">
+    <section aria-labelledby="risk-heading" className="space-y-3">
       <div className="flex items-center justify-between">
-        <h3 className="font-headline-sm text-headline-sm text-on-surface flex items-center gap-2">
-          <span className="material-symbols-outlined text-rose-400 text-[22px]">crisis_alert</span>
-          Active Risk Alerts
-          <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-rose-950/50 text-rose-400 border border-rose-800/40">
-            {alerts.length} Active
-          </span>
-        </h3>
-        <button
-          onClick={() => setScreen('governance')}
-          className="text-xs text-primary font-bold hover:underline flex items-center gap-1"
-        >
-          View All in Audit Logs <span className="material-symbols-outlined text-[14px]">arrow_forward</span>
+        <h2 id="risk-heading" className="flex items-center gap-2 text-headline-md font-semibold text-on-surface">
+          <TriangleAlert aria-hidden className="size-5 text-negative" />
+          Active risk alerts
+          <StatusBadge tone="negative">{alerts.length} active</StatusBadge>
+        </h2>
+        <button onClick={() => setScreen('governance')} className="inline-flex items-center gap-1 rounded text-label-md font-medium text-primary hover:underline">
+          View all in audit logs <ArrowRight aria-hidden className="size-3.5" />
         </button>
       </div>
 
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+      <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
         {alerts.map((alert) => {
-          const s = severityStyles[alert.severity];
+          const Icon = alert.icon;
           return (
-            <div
-              key={alert.id}
-              className={`rounded-xl p-5 border ${s.border} ${s.bg} flex flex-col gap-3 transition-all hover:scale-[1.01]`}
-            >
+            <div key={alert.id} className="flex flex-col gap-3 rounded-xl border border-outline-variant bg-surface-container p-5">
               <div className="flex items-start gap-3">
-                <div className="relative mt-0.5">
-                  <span className={`material-symbols-outlined text-[28px] ${s.icon}`}>{alert.icon}</span>
-                  <span className={`absolute -top-1 -right-1 w-2.5 h-2.5 rounded-full ${s.dot}`} />
-                </div>
-                <div>
-                  <h4 className="font-bold text-on-surface text-sm">{alert.title}</h4>
-                  <span className={`px-2 py-0.5 rounded text-[10px] font-bold border ${s.badge} uppercase mt-1 inline-block`}>
-                    {alert.severity} · {alert.count} event{alert.count !== 1 ? 's' : ''}
-                  </span>
+                <Icon aria-hidden className={`mt-0.5 size-5 shrink-0 ${iconTone[alert.severity]}`} />
+                <div className="min-w-0 space-y-1">
+                  <h3 className="text-label-md font-semibold text-on-surface">{alert.title}</h3>
+                  <StatusBadge tone={tone[alert.severity]}>{alert.severity} · {alert.count} event{alert.count !== 1 ? 's' : ''}</StatusBadge>
                 </div>
               </div>
-              <p className="text-xs text-on-surface-variant leading-relaxed">{alert.detail}</p>
-              <button
-                onClick={() => setScreen(alert.screen)}
-                className="self-start text-xs font-bold text-primary hover:underline flex items-center gap-1"
-              >
-                {alert.action} <span className="material-symbols-outlined text-[13px]">arrow_forward</span>
+              <p className="text-body-sm text-on-surface-variant">{alert.detail}</p>
+              <button onClick={() => setScreen(alert.screen)} className="inline-flex w-fit items-center gap-1 rounded text-label-md font-medium text-primary hover:underline">
+                {alert.action} <ArrowRight aria-hidden className="size-3.5" />
               </button>
             </div>
           );
         })}
       </div>
-    </div>
+    </section>
   );
 };
