@@ -167,9 +167,11 @@ A four-step checklist takes a workspace from empty to its first verified period:
 
 - **Overview:** a full card for owners and admins until every step is done.
 - **Data pages:** a compact bar with a "Next: …" button that goes to the page for the next step.
-- **Upload files** preselects the first source that isn't loaded yet.
+- **Upload files** preselects the first required source (invoices, then seats) that isn't loaded yet. The usage exports (Claude Team, ChatGPT) sit under "Usage exports, optional", because connecting Anthropic syncs Claude usage instead. The drop zone clears after a successful upload.
+- **File preview:** choosing a CSV shows its first five rows (empty columns hidden) before anything is sent, so the customer can see what Peek is about to read. It is parsed in the browser; nothing new goes to the server.
 - **Anthropic sync and Run verification** default to the loaded invoices' period, not the previous calendar month.
 - **Business outcome:** a labelled step on Run verification ("What did AI help deliver?", "How many this period?"). There are no demo defaults, and "Cost per outcome" has a **Change** button that reopens it.
+- **Cost per outcome shows its arithmetic:** each figure is written as cost ÷ outcomes = cost per outcome (usage charges, and seats + usage + tax), using the values already in the report's `unit_metric`. An "Outcome types" row marks support tickets resolved as Available and other outcomes (pull requests merged, documents processed, hours saved) as In progress.
 - **Overview without proxy traffic:** the gateway telemetry block is replaced by one line, so a new customer doesn't see "Spend $0.00" next to reconciled spend.
 - **Workspace switcher:** the organization card in the sidebar switches between workspaces.
 

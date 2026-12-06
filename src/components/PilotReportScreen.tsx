@@ -336,21 +336,30 @@ const ReportBody: React.FC<{
         </Panel>
       </div>
 
-      <div className="grid grid-cols-1 gap-4 lg:grid-cols-5">
-        <Panel className="lg:col-span-2" title="Cost per outcome"
-          actions={onEditOutcome && <button onClick={onEditOutcome} className={`${btn.ghost} h-8 text-primary`}>{report.unit_metric ? 'Change' : 'Add outcome'}</button>}
-          description={report.unit_metric ? `${Number(report.unit_metric.count).toLocaleString()} ${report.unit_metric.unit} · scope: ${report.unit_metric.scope}` : undefined}>
-          {report.unit_metric ? (
-            <div className="grid grid-cols-2 gap-6">
-              <Metric label="Usage cost per outcome" value={money(report.unit_metric.marginal_per_unit)} detail={`Usage charges ${money(report.unit_metric.marginal_cost)}`} />
-              <Metric label="All-in cost per outcome" value={money(report.unit_metric.fully_loaded_per_unit)} detail={`Seats, usage and tax ${money(report.unit_metric.fully_loaded_cost)}`} />
-            </div>
-          ) : (
-            <EmptyState compact icon={Scale} title="No business outcome for this period">Tell Peek what AI helped deliver, such as tickets resolved, to see cost per outcome.</EmptyState>
-          )}
-        </Panel>
+      <Panel title="Cost per outcome"
+        actions={onEditOutcome && <button onClick={onEditOutcome} className={`${btn.ghost} h-8 text-primary`}>{report.unit_metric ? 'Change' : 'Add outcome'}</button>}
+        description={report.unit_metric ? `Verified spend divided by what AI helped deliver · scope: ${report.unit_metric.scope}` : undefined}>
+        {report.unit_metric ? (
+          <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+            <OutcomeCalc label="Usage cost per outcome" basis="Usage charges"
+              cost={money(report.unit_metric.marginal_cost)} count={Number(report.unit_metric.count)} unit={report.unit_metric.unit}
+              result={money(report.unit_metric.marginal_per_unit)} />
+            <OutcomeCalc label="All-in cost per outcome" basis="Seats, usage and tax"
+              cost={money(report.unit_metric.fully_loaded_cost)} count={Number(report.unit_metric.count)} unit={report.unit_metric.unit}
+              result={money(report.unit_metric.fully_loaded_per_unit)} />
+          </div>
+        ) : (
+          <EmptyState compact icon={Scale} title="No business outcome for this period">Tell Peek what AI helped deliver, such as tickets resolved, to see cost per outcome.</EmptyState>
+        )}
+        <div className="mt-4 flex flex-wrap items-center gap-x-3 gap-y-2 border-t border-outline-variant pt-3 text-body-sm text-on-surface-variant">
+          <span className="font-medium text-on-surface">Outcome types</span>
+          <span className="inline-flex items-center gap-1.5"><StatusBadge tone="positive">Available</StatusBadge> Support tickets resolved</span>
+          <span className="inline-flex items-center gap-1.5"><StatusBadge tone="neutral">In progress</StatusBadge> Pull requests merged, documents processed, hours saved</span>
+        </div>
+      </Panel>
 
-        <Panel className="lg:col-span-3" title="Idle seats"
+      <div className="grid grid-cols-1 gap-4">
+        <Panel title="Idle seats"
           description={report.idle_seats.length ? `${idle} idle · ${report.idle_seats.length - idle} with no usage data` : undefined}>
           {report.idle_seats.length === 0 ? (
             <EmptyState compact icon={CircleCheck} title="No idle seats in this period" />
@@ -394,6 +403,21 @@ const ReportBody: React.FC<{
 };
 
 const GATE = 0.2;
+
+// Shows the arithmetic, not just the answer: cost ÷ outcomes = cost per outcome.
+const OutcomeCalc: React.FC<{ label: string; basis: string; cost: string; count: number; unit: string; result: string }> = ({ label, basis, cost, count, unit, result }) => (
+  <div className="rounded-lg border border-outline-variant bg-surface-container-low p-4">
+    <div className="text-label-md text-on-surface-variant">{label}</div>
+    <div className="num mt-1 text-headline-lg font-semibold text-on-surface">{result}</div>
+    <div className="mt-3 flex flex-wrap items-baseline gap-x-2 gap-y-1 text-body-sm" aria-label={`${cost} ${basis.toLowerCase()} divided by ${count.toLocaleString()} ${unit} equals ${result}`}>
+      <span className="flex flex-col"><span className="num font-medium text-on-surface">{cost}</span><span className="text-label-sm text-on-surface-variant">{basis}</span></span>
+      <span aria-hidden className="text-outline">÷</span>
+      <span className="flex flex-col"><span className="num font-medium text-on-surface">{count.toLocaleString()}</span><span className="text-label-sm text-on-surface-variant">{unit}</span></span>
+      <span aria-hidden className="text-outline">=</span>
+      <span className="flex flex-col"><span className="num font-medium text-primary">{result}</span><span className="text-label-sm text-on-surface-variant">per outcome</span></span>
+    </div>
+  </div>
+);
 
 const Field: React.FC<{ label: string; children: React.ReactNode }> = ({ label, children }) => (
   <label className="block">
