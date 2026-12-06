@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { ChevronDown, Eye } from 'lucide-react';
+import { Check, ChevronDown, ChevronsUpDown, Eye } from 'lucide-react';
 import { useAppState } from '../context/StateContext';
 import { getNavGroups } from '../lib/navigation';
 
@@ -13,7 +13,8 @@ interface SidebarProps {
 const ROLE_LABEL: Record<string, string> = { 'Super Admin': 'Admin', 'Governance Manager': 'Governance', Viewer: 'Viewer' };
 
 export const Sidebar: React.FC<SidebarProps> = ({ currentScreen, setScreen, mobileOpen, setMobileOpen }) => {
-  const { currentUserRole, currentMemberRole, currentOrganization } = useAppState();
+  const { currentUserRole, currentMemberRole, currentOrganization, organizations, switchOrganization } = useAppState();
+  const [orgMenuOpen, setOrgMenuOpen] = useState(false);
   const groups = getNavGroups(currentUserRole, currentMemberRole);
   const [openGroups, setOpenGroups] = useState<Record<string, boolean>>({});
 
@@ -53,11 +54,37 @@ export const Sidebar: React.FC<SidebarProps> = ({ currentScreen, setScreen, mobi
           </button>
         </div>
 
-        <div className="mx-3 mb-2 flex items-center justify-between gap-2 rounded-lg border border-outline-variant bg-surface-container px-3 py-2">
-          <div className="min-w-0">
-            <div className="truncate text-label-md font-medium text-on-surface" title={currentOrganization.name}>{currentOrganization.name}</div>
-            <div className="text-label-sm text-on-surface-variant">{currentMemberRole ? `${currentMemberRole[0].toUpperCase()}${currentMemberRole.slice(1)}` : 'Member'} · {ROLE_LABEL[currentUserRole] ?? currentUserRole}</div>
-          </div>
+        <div className="relative mx-3 mb-2">
+          <button
+            onClick={() => setOrgMenuOpen((o) => !o)}
+            aria-expanded={orgMenuOpen} aria-haspopup="listbox" aria-label={`Workspace: ${currentOrganization.name}. Switch workspace`}
+            className="flex w-full items-center justify-between gap-2 rounded-lg border border-outline-variant bg-surface-container px-3 py-2 text-left hover:bg-surface-container-high"
+          >
+            <span className="min-w-0">
+              <span className="block truncate text-label-md font-medium text-on-surface" title={currentOrganization.name}>{currentOrganization.name}</span>
+              <span className="block text-label-sm text-on-surface-variant">{currentMemberRole ? `${currentMemberRole[0].toUpperCase()}${currentMemberRole.slice(1)}` : 'Member'} · {ROLE_LABEL[currentUserRole] ?? currentUserRole}</span>
+            </span>
+            <ChevronsUpDown aria-hidden className="size-4 shrink-0 text-outline" />
+          </button>
+          {orgMenuOpen && (
+            <ul
+              role="listbox" aria-label="Workspaces"
+              onKeyDown={(e) => { if (e.key === 'Escape') setOrgMenuOpen(false); }}
+              className="absolute inset-x-0 top-full z-50 mt-1 max-h-72 overflow-y-auto rounded-lg bg-surface-container-lowest p-1 shadow-[var(--shadow-overlay)]"
+            >
+              {organizations.map((o) => (
+                <li key={o.id} role="option" aria-selected={o.id === currentOrganization.id}>
+                  <button
+                    onClick={() => { switchOrganization(o.id); setOrgMenuOpen(false); }}
+                    className="flex w-full items-center justify-between gap-2 rounded-md px-2.5 py-2 text-left text-label-md text-on-surface hover:bg-surface-container-high"
+                  >
+                    <span className="truncate">{o.name}</span>
+                    {o.id === currentOrganization.id && <Check aria-hidden className="size-4 shrink-0 text-primary" />}
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
         </div>
 
         <nav aria-label="Main" onKeyDown={onKeyDown} className="custom-scrollbar flex-1 min-h-0 overflow-y-auto px-3 pb-4">

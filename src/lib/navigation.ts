@@ -13,8 +13,8 @@ export interface NavGroup { id: string; label: string | null; items: NavItem[]; 
 
 export function getNavGroups(userRole: string, memberRole: MemberRole | null | undefined): NavGroup[] {
   const isViewer = userRole === 'Viewer';
-  // S3 file-first pilot: uploads and provider connections are owner/admin only; the report is for every member.
-  const pilotAdmin = canAdminister(memberRole);
+  // Uploads and provider connections are owner/admin only; spend verification is for every member.
+  const dataAdmin = canAdminister(memberRole);
 
   const groups: NavGroup[] = [
     {
@@ -22,13 +22,16 @@ export function getNavGroups(userRole: string, memberRole: MemberRole | null | u
         { id: 'overview', name: 'Overview', icon: LayoutDashboard, keywords: 'executive home dashboard' },
       ],
     },
+    // Customer-facing names: the screen ids keep their original 'pilot-*' names.
+    ...(dataAdmin ? [{
+      id: 'data', label: 'Data sources', items: [
+        { id: 'pilot-import', name: 'Upload files', icon: Upload, keywords: 'import upload invoices seats csv xlsx exports pilot' },
+        { id: 'anthropic-connect', name: 'Anthropic', icon: Plug, keywords: 'connect claude console enterprise api key sync usage' },
+      ],
+    }] : []),
     {
-      id: 'pilot', label: 'Pilot', items: [
-        { id: 'pilot-report', name: 'Pilot report', icon: FileCheck2, keywords: 'reconciliation invoices gate snapshot' },
-        ...(pilotAdmin ? [
-          { id: 'pilot-import', name: 'Import files', icon: Upload, keywords: 'pilot upload invoices seats csv xlsx' },
-          { id: 'anthropic-connect', name: 'Connect Anthropic', icon: Plug, keywords: 'claude console enterprise api key sync' },
-        ] : []),
+      id: 'verify', label: 'Verify', items: [
+        { id: 'pilot-report', name: 'Spend verification', icon: FileCheck2, keywords: 'reconciliation invoices report roi cost per outcome pilot' },
       ],
     },
     {
