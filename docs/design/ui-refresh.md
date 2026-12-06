@@ -1,6 +1,6 @@
 # UI refresh: finance-grade, calm, verifiable
 
-Status: implemented for the shell, the pilot flow (Import files → Connect Anthropic → Pilot report) and the Overview. Other screens inherit the tokens but keep their old layouts (see [Coverage](#coverage)).
+Status: implemented for the shell, the verification flow (Upload files → Anthropic → Spend verification) and the Overview. Other screens inherit the tokens but keep their old layouts (see [Coverage](#coverage)).
 
 This extends the Stitch design system rather than replacing it. The Stitch token names (`background`, `surface-container-*`, `on-surface`, `primary`, …) are kept, with new values, so every screen moves together. New tokens are additive.
 
@@ -130,7 +130,8 @@ These live in `src/components/ui/` (shared class strings in `styles.ts`).
 
 - **Sidebar (240px):** a brand mark, the organization card (name and role), then grouped navigation:
   - Overview
-  - **Pilot:** Pilot report, Import files, Connect Anthropic
+  - **Data sources:** Upload files, Anthropic (owners and admins)
+  - **Verify:** Spend verification
   - **Analyze**
   - **Govern**
   - **Admin:** collapsed unless you are on one of its pages
@@ -141,9 +142,40 @@ These live in `src/components/ui/` (shared class strings in `styles.ts`).
 - **Header (56px):** menu (mobile), a "Search or jump to… ⌘K" trigger, Ask Peek, a theme toggle, notifications, and an initials avatar menu. The search field that held unused state is replaced by the palette. The third-party avatar photo is gone.
 - **Command palette (⌘K / Ctrl K):** jump to any page the role can see, or run an action (Ask Peek, switch theme, sign out). Typing filters the list, ↑/↓ move, Enter runs, Esc closes and focus returns to where it was. It uses `role="dialog"` with a combobox and listbox.
 
-## Pilot screens
+## Naming: no "pilot" in the product
 
-- **Pilot report:** the hero is the reconciliation.
+"Pilot" is a sales stage, not something the customer does, and it makes verified numbers sound provisional. Customer-facing names describe the job instead:
+
+| Old | New |
+|---|---|
+| Pilot (nav group) | Data sources, Verify |
+| Pilot Import / Import files | Upload files |
+| Connect Anthropic | Anthropic |
+| Pilot Report | Spend verification |
+| Build a snapshot / Run | Run verification |
+| Pilot gate | Verification result |
+| Conservation checks | Integrity checks |
+| Unassigned share, 20% gate | Unattributed spend, 20% limit |
+| Unit economics, marginal / fully loaded per unit | Cost per outcome: usage cost / all-in cost per outcome |
+| By model maker | By model provider |
+
+Screen ids (`pilot-import`, `pilot-report`), tables and functions keep their names.
+
+## Guided setup
+
+A four-step checklist takes a workspace from empty to its first verified period: **upload invoices → add seat inventory → add usage → verify spend**. Progress is derived from what is already loaded (`raw_manifest` rows by source kind, and whether a `report_snapshot` exists; see `src/lib/useSetupProgress.ts`).
+
+- **Overview:** a full card for owners and admins until every step is done.
+- **Data pages:** a compact bar with a "Next: …" button that goes to the page for the next step.
+- **Upload files** preselects the first source that isn't loaded yet.
+- **Anthropic sync and Run verification** default to the loaded invoices' period, not the previous calendar month.
+- **Business outcome:** a labelled step on Run verification ("What did AI help deliver?", "How many this period?"). There are no demo defaults, and "Cost per outcome" has a **Change** button that reopens it.
+- **Overview without proxy traffic:** the gateway telemetry block is replaced by one line, so a new customer doesn't see "Spend $0.00" next to reconciled spend.
+- **Workspace switcher:** the organization card in the sidebar switches between workspaces.
+
+## Verification screens
+
+- **Spend verification:** the hero is the reconciliation.
   - **Invoice total, charges billed and the difference**, set out as an equation, with "Reconciled to the cent" or "Does not match invoices".
   - Next to it, **the pilot gate** (both criteria) and **the live conservation checks**, with counts.
   - Below the figures, **the unassigned share on a meter** against the 20% gate, with the headroom in points, and **coverage** (spend with usage data, identities matched).
@@ -151,12 +183,12 @@ These live in `src/components/ui/` (shared class strings in `styles.ts`).
   - Then **unit economics**, **idle seats**, and an **Evidence** panel with the snapshot, run and calculation IDs.
   - **Build a snapshot** is a disclosure; it opens by default when there is no report yet.
   - The difference and the shares within a breakdown are display arithmetic on the snapshot's own figures. Nothing is re-computed.
-- **Import files:** the sources are a step list, and each step shows **Loaded** when a file of that kind is in the manifest. A drop zone wraps the native file input. Results use badges, stats and inline alerts listing the errors by row and column.
+- **Upload files:** the sources are a step list, and each step shows **Loaded** when a file of that kind is in the manifest. A drop zone wraps the native file input. Results use badges, stats and inline alerts listing the errors by row and column.
 - **Connect Anthropic:**
   - **Credential panel:** a segmented key type and a key field with a fingerprint-only note. Test connection and Sync sit apart.
   - **"What Peek needs" panel:** the requirements for each organization type, plus three assurances: never stored, read-only, and invoices remain the authority.
   - **Results:** capabilities are listed with a status badge each.
-- **Overview:** it leads with **Reconciled AI spend** from the latest stored pilot snapshot: the invoice total, the reconciled badge, unassigned against the gate, idle seats, cost per unit, and spend by vendor. This reads `report_snapshot`, which Pilot report already reads; nothing is computed. Gateway telemetry follows as one metric strip with sparklines (daily buckets), a segmented date range, and empty states.
+- **Overview:** it leads with **Reconciled AI spend** from the latest verification: the invoice total, the reconciled badge, unassigned against the gate, idle seats, cost per unit, and spend by vendor. This reads `report_snapshot`, which Spend verification already reads; nothing is computed. Gateway telemetry follows as one metric strip with sparklines (daily buckets), a segmented date range, and empty states.
 
 ## Accessibility
 
@@ -176,9 +208,9 @@ Every chart here is a sparkline, a meter, a bar list or a share bar: a few `div`
 |---|---|
 | Shell: sidebar, header, command palette, loading and error screens | Refreshed |
 | Overview | Refreshed |
-| Import files (pilot) | Refreshed |
-| Connect Anthropic | Refreshed |
-| Pilot report | Refreshed |
+| Upload files | Refreshed |
+| Anthropic | Refreshed |
+| Spend verification | Refreshed |
 | Login, Spend analytics, Governance, Intelligence, Connected models, Token benefit, Reports, Integrations, Proxy playground, Users & roles, Organizations, Settings, Ask Peek drawer, Provider connection wizard | **Old layout.** Inherits the new palette, type scale, flat panels and focus ring through the tokens, plus the light-mode legacy bridge. These still use uppercase labels, Material icons and per-page colours. |
 
 Next candidates: Spend analytics (charts with axes), then Reports and Governance.
