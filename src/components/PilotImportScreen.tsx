@@ -252,7 +252,7 @@ export const PilotImportScreen: React.FC<{ setScreen: (screen: string) => void }
         </Panel>
 
         <Panel className="lg:col-span-2" title="Unmatched identities"
-          description="Users in provider exports that no person in the seat inventory matches by email. Their share of seat fees stays unassigned.">
+          description="Users in provider exports that no person in the seat inventory matches by email. Their share of seat fees stays unattributed.">
           {unmatched.length === 0 ? (
             <EmptyState compact icon={UserCheck} title="Every identity is matched" />
           ) : (
