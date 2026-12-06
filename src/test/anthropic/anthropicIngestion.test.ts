@@ -1,8 +1,10 @@
 // @vitest-environment node
+import { readFileSync } from 'node:fs';
 import { describe, expect, it, vi } from 'vitest';
 import {
   ANALYTICS_USAGE_COST_BETA,
   ANTHROPIC_VERSION,
+  activityRows,
   MAPPING_VERSION,
   AnthropicAdminClient,
   AnthropicApiError,
@@ -293,5 +295,37 @@ describe('probe and sync against the mock', () => {
   it('stops on a bad credential instead of recording empty data', async () => {
     const { impl } = mockFetch();
     await expect(syncRange(client('sk-ant-admin01-unknown', impl), 'anthropic_console', '2026-10-01', '2026-10-05', TODAY)).rejects.toMatchObject({ kind: 'unauthorized' });
+  });
+});
+
+describe('dimension registry', () => {
+  // The registry migration is the source of truth for which attrs keys may be written.
+  const sql = readFileSync(new URL('../../../supabase/migrations/20261224000000_dimension_registry.sql', import.meta.url), 'utf8');
+  const registered = new Set([...sql.matchAll(/'usage_fact', 'attrs:([a-z0-9_]+)/g)].map((m) => m[1]));
+  // connector_ingest adds this one to every row.
+  const addedByIngest = ['connector_id'];
+
+  it('registers every attrs key the normaliser writes', async () => {
+    const { impl } = mockFetch();
+    const consoleSync = await syncRange(client(CONSOLE_KEY, impl), 'anthropic_console', '2026-10-01', '2026-10-31', TODAY);
+    const enterpriseSync = await syncRange(client(ENTERPRISE_KEY, impl), 'claude_enterprise', '2026-10-01', '2026-10-31', TODAY);
+    // Edge cases the mock does not produce: deleted user, partial bucket, cost without usage, full activity.
+    const g = { actor: { type: 'user_actor' as const, user_id: 'user_x', email_address: 'x@acme.test', deleted: true }, model: 'm', product: 'chat', workspace_id: 'wrkspc_x', api_key_id: 'apikey_x' };
+    const edge = mergeUsageAndCost([], [{ starting_at: '2026-12-05T00:00:00Z', ending_at: '2026-12-06T00:00:00Z', group: g, cost: { amount: '1', currency: 'USD' } }],
+      { family: 'claude_enterprise', dataRefreshedAt: '2026-12-05T12:00:00Z' });
+    const activity = activityRows('2026-10-03', [{
+      user: { id: 'user_x', email_address: 'x@acme.test' }, web_search_count: 3, rbac_group_name: 'Eng',
+      claude_code_metrics: { core_metrics: { commit_count: 1 }, tool_actions: { edit: { accepted_count: 1, rejected_count: 0 } } },
+    } as never]);
+    const rows = [...consoleSync.consumption, ...enterpriseSync.consumption, ...enterpriseSync.activity, ...edge, ...activity];
+    const written = new Set(rows.flatMap((r) => Object.keys(r.attrs)));
+    expect([...written].sort()).toEqual(expect.arrayContaining(['actor_deleted', 'claude_code', 'partial', 'rbac_group_name', 'usage_missing', 'web_search_count']));
+    const missing = [...written, ...addedByIngest].filter((k) => !registered.has(k));
+    expect(missing).toEqual([]);
+  });
+
+  it('stamps the mapping version the registry describes', () => {
+    expect(sql).toContain(`'anthropic_analytics_api', ${MAPPING_VERSION},`);
+    expect(sql).toContain(`'anthropic_enterprise_activity', ${MAPPING_VERSION},`);
   });
 });

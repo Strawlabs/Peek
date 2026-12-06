@@ -36,6 +36,7 @@ Every request sends `anthropic-version: 2026-10-21`.
   - Cache reads are kept separately, and cache writes by lifetime (`cache_write_5m_tokens`, `cache_write_1h_tokens`), because they are priced differently. Their total is filled in only when both are reported.
   - A measure that wasn't reported stays `null`, never `0`.
   - The first sync after the PR 1.3 migration records one usage revision per re-pulled row, because the rows now carry the split. Costs are compared as numbers and stay unchanged.
+- **Dimension registry** (PR 1.4). Every field the normaliser reads and every attrs key it writes is registered: `dimension_def` / `measure_def` say what it is, `*_storage` says where it lives in `usage_fact` or `cost_fact`, and `*_mapping` records the API field it comes from (mapping version 2). A Vitest check fails if the normaliser writes an unregistered key. The `attrs_unregistered` view counts keys nobody registered (today, the file pilot's) instead of dropping them.
 - **Tool mapping.**
   - `messages_api`, batches, managed agents and console map to `api`.
   - chat, cowork, office, chrome, design and Slack map to `claude_app`.
