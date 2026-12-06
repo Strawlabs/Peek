@@ -26,11 +26,13 @@ export const Sidebar: React.FC<SidebarProps> = ({ currentScreen, setScreen, mobi
     return true;
   });
 
-  // S3 file-first pilot: uploads are owner/admin only; the report is for every member.
+  // S3 file-first pilot: uploads and provider connections are owner/admin only; the report is for every member.
+  const adminOnlyPilot = new Set(['pilot-import', 'anthropic-connect']);
   const pilotItems = [
     { id: 'pilot-import', name: 'Pilot Import', icon: 'upload_file' },
+    { id: 'anthropic-connect', name: 'Connect Anthropic', icon: 'hub' },
     { id: 'pilot-report', name: 'Pilot Report', icon: 'fact_check' },
-  ].filter(item => item.id !== 'pilot-import' || canAdminister(currentMemberRole));
+  ].filter(item => !adminOnlyPilot.has(item.id) || canAdminister(currentMemberRole));
 
   const adminItems = [
     { id: 'sandbox', name: 'Proxy Playground', icon: 'terminal', highlight: true },

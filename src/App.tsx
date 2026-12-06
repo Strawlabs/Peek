@@ -18,6 +18,7 @@ import { ConnectedModelsInventoryScreen } from './components/ConnectedModelsInve
 import { OrganizationManagementScreen } from './components/OrganizationManagementScreen';
 import { LoginScreen } from './components/LoginScreen';
 import { PilotImportScreen } from './components/PilotImportScreen';
+import { AnthropicConnectScreen } from './components/AnthropicConnectScreen';
 import { PilotReportScreen } from './components/PilotReportScreen';
 import { canAdminister } from './lib/security';
 
@@ -210,7 +211,7 @@ function AppShell() {
     if (currentUserRole === 'Viewer' && (currentScreen === 'integrations' || currentScreen === 'users' || currentScreen === 'orgs')) {
       return <OverviewScreen setScreen={setScreen} />;
     }
-    if (currentScreen === 'pilot-import' && !canAdminister(currentMemberRole)) {
+    if ((currentScreen === 'pilot-import' || currentScreen === 'anthropic-connect') && !canAdminister(currentMemberRole)) {
       return <OverviewScreen setScreen={setScreen} />;
     }
 
@@ -223,6 +224,7 @@ function AppShell() {
       case 'tba': return <TokenBenefitScreen />;
       case 'reports': return <ReportsScreen />;
       case 'pilot-import': return <PilotImportScreen />;
+      case 'anthropic-connect': return <AnthropicConnectScreen />;
       case 'pilot-report': return <PilotReportScreen />;
       case 'integrations': return <IntegrationsScreen />;
       case 'sandbox': return <ProxyPlaygroundScreen />;
