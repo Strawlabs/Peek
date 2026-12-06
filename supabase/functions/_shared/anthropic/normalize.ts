@@ -2,9 +2,10 @@
 //
 // Rules (see docs/architecture/anthropic-ingestion.md):
 //   * Usage and cost rows for the same day and group are merged into ONE
-//     consumption row: tokens from /analytics/usage, reported_cost from
-//     /analytics/cost. reported_cost is a measure, never money: invoices stay
-//     the authority, and on seat-based Enterprise plans it covers usage
+//     batch row: tokens from /analytics/usage, reported_cost and list_cost from
+//     /analytics/cost. connector_ingest stores the tokens in consumption and
+//     the cost in cost_fact. Reported cost is evidence, not the bill: invoices
+//     stay the authority, and on seat-based Enterprise plans it covers usage
 //     credits only.
 //   * A missing measure stays null ("not reported"); 0 means "reported as zero".
 //   * consumed_quantity uses the same basis as the Claude Team spend export
@@ -90,15 +91,29 @@ export interface ConsumptionRow {
   output_tokens: number | null;
   cache_read_tokens: number | null;
   cache_write_tokens: number | null;
+  /** Cache writes by lifetime; their sum is cache_write_tokens (priced differently). */
+  cache_write_5m_tokens: number | null;
+  cache_write_1h_tokens: number | null;
+  web_search_requests: number | null;
   requests: number | null;
   messages: number | null;
   consumed_quantity: string | null;
   consumed_unit: string | null;
   reported_cost: string | null;
   reported_currency: string | null;
+  /** Cost at list price (the API's list_amount), in currency units. reported_cost is post-discount, pre-credit. */
+  list_cost: string | null;
   attrs: Record<string, unknown>;
   dedupe_key: string;
+  /** Version of this source-to-ledger mapping (consumption.mapping_version). */
+  mapping_version: number;
 }
+
+/**
+ * 2: cache writes split by lifetime, web searches and list cost as fields, and
+ * cost stored apart from usage (cost_fact). 1 was the first normaliser.
+ */
+export const MAPPING_VERSION = 2;
 
 const API_PRODUCTS = new Set(['messages_api', 'message_batches_api', 'managed_agents_api', 'claude_console']);
 const APP_PRODUCTS = new Set([
@@ -187,10 +202,10 @@ export function mergeUsageAndCost(usage: UsageRow[], cost: CostRow[], opts: Merg
     const usage = u?.usage;
     const input = num(usage?.uncached_input_tokens);
     const output = num(usage?.output_tokens);
-    const cacheWrite =
-      usage?.cache_creation
-        ? (num(usage.cache_creation.ephemeral_5m_input_tokens) ?? 0) + (num(usage.cache_creation.ephemeral_1h_input_tokens) ?? 0)
-        : null;
+    const cw5m = usage?.cache_creation ? num(usage.cache_creation.ephemeral_5m_input_tokens) : null;
+    const cw1h = usage?.cache_creation ? num(usage.cache_creation.ephemeral_1h_input_tokens) : null;
+    // The total is reported only when both parts are, so it always equals their sum.
+    const cacheWrite = cw5m !== null && cw1h !== null ? cw5m + cw1h : null;
     const reported = centsToDollars(c?.cost.amount);
     const attrs: Record<string, unknown> = { source: 'anthropic_analytics_api' };
     if (g.workspace_id) attrs.workspace_id = g.workspace_id;
@@ -203,9 +218,6 @@ export function mergeUsageAndCost(usage: UsageRow[], cost: CostRow[], opts: Merg
       }
     }
     const list = centsToDollars(c?.cost.list_amount ?? null);
-    if (list !== null) attrs.list_cost = list;
-    const webSearch = num(usage?.server_tool_use?.web_search_requests);
-    if (webSearch) attrs.web_search_requests = webSearch;
     if (watermark !== null && Date.parse(src.ending_at) > watermark) attrs.partial = true;
     if (!u) attrs.usage_missing = true;
 
@@ -221,14 +233,19 @@ export function mergeUsageAndCost(usage: UsageRow[], cost: CostRow[], opts: Merg
       output_tokens: output,
       cache_read_tokens: num(usage?.cache_read_input_tokens),
       cache_write_tokens: cacheWrite,
+      cache_write_5m_tokens: cw5m,
+      cache_write_1h_tokens: cw1h,
+      web_search_requests: usage ? num(usage.server_tool_use?.web_search_requests) : null,
       requests: num(usage?.requests ?? c?.cost.requests),
       messages: null,
       consumed_quantity: input !== null && output !== null ? String(input + output) : null,
       consumed_unit: input !== null && output !== null ? 'tokens' : null,
       reported_cost: reported,
       reported_currency: reported !== null ? (c?.cost.currency ?? 'USD') : null,
+      list_cost: reported !== null ? list : null,
       attrs,
       dedupe_key: key,
+      mapping_version: MAPPING_VERSION,
     });
   }
   return rows;
@@ -279,14 +296,19 @@ export function activityRows(date: string, rows: UserActivityRow[]): Consumption
       output_tokens: null,
       cache_read_tokens: null,
       cache_write_tokens: null,
+      cache_write_5m_tokens: null,
+      cache_write_1h_tokens: null,
+      web_search_requests: null,
       requests: null,
       messages: reported.length ? reported.reduce((a, b) => a + b, 0) : null,
       consumed_quantity: null,
       consumed_unit: null,
       reported_cost: null,
       reported_currency: null,
+      list_cost: null,
       attrs,
       dedupe_key: `${date}|${r.user.id}`,
+      mapping_version: MAPPING_VERSION,
     });
   }
   return out;
