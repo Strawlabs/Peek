@@ -6,8 +6,10 @@ import { ChevronDown, CircleCheck, CircleX, FileCheck2, Play, RefreshCw, Scale }
 import { formatDate, formatMoney, formatPct, formatPeriod, type Money } from '../lib/format';
 import { BarList, EmptyState, InlineAlert, LoadingRows, Meter, Metric, PageHeader, Panel, ShareBar, StatusBadge, type BarRow } from './ui';
 import { btn, fieldLabel, input, table } from './ui/styles';
+import { SetupChecklist } from './SetupChecklist';
+import { useSetupProgress } from '../lib/useSetupProgress';
 
-// S3 pilot report. Every figure is computed in Postgres (build_pilot_report,
+// Spend verification (the S3 pilot report). Every figure is computed in Postgres (build_pilot_report,
 // pilot_conservation_check); this screen only displays the stored snapshot.
 
 interface PilotReport {
@@ -46,15 +48,15 @@ const INVARIANT_LABELS: Record<string, string> = {
 };
 
 
-export const PilotReportScreen: React.FC = () => {
+export const PilotReportScreen: React.FC<{ setScreen: (screen: string) => void }> = ({ setScreen }) => {
   const { currentOrganization, currentMemberRole } = useAppState();
   const orgId = currentOrganization.id;
   const canRun = canAdminister(currentMemberRole);
 
   const [start, setStart] = useState('2026-10-01');
   const [end, setEnd] = useState('2026-10-31');
-  const [unitName, setUnitName] = useState('tickets resolved');
-  const [unitCount, setUnitCount] = useState('400');
+  const [unitName, setUnitName] = useState('');
+  const [unitCount, setUnitCount] = useState('');
   const [unitTeam, setUnitTeam] = useState('');
   const [snapshots, setSnapshots] = useState<Snapshot[]>([]);
   const [selected, setSelected] = useState<string | null>(null);
@@ -64,6 +66,18 @@ export const PilotReportScreen: React.FC = () => {
   const [loaded, setLoaded] = useState(false);
 
   const [version, setVersion] = useState<{ n: number; selectId?: string }>({ n: 0 });
+  const [runOpenChoice, setRunOpenChoice] = useState<boolean | null>(null);
+  const setup = useSetupProgress(orgId, version.n);
+
+  // Default the period to the loaded invoices' period until the user edits the dates.
+  const [datesTouched, setDatesTouched] = useState(false);
+  const [appliedPeriod, setAppliedPeriod] = useState<string | null>(null);
+  const periodKey = setup.invoicePeriod ? `${setup.invoicePeriod.start}/${setup.invoicePeriod.end}` : null;
+  if (setup.invoicePeriod && periodKey !== appliedPeriod && !datesTouched) {
+    setAppliedPeriod(periodKey);
+    setStart(setup.invoicePeriod.start);
+    setEnd(setup.invoicePeriod.end);
+  }
 
   useEffect(() => {
     let live = true;
@@ -117,20 +131,25 @@ export const PilotReportScreen: React.FC = () => {
   };
 
   const money = (v: Money | null | undefined) => formatMoney(v, report?.currency ?? 'USD');
+  const runOpen = runOpenChoice ?? (loaded && !report);
+  const editOutcome = () => {
+    setRunOpenChoice(true);
+    document.getElementById('main')?.scrollTo({ top: 0, behavior: 'smooth' });
+  };
 
   return (
     <div className="space-y-6">
       <PageHeader
-        eyebrow="Pilot"
-        title="Pilot report"
-        description="Spend reconciled to invoices, then assigned to teams and tools. Every figure comes from a stored snapshot computed in the ledger."
+        eyebrow="Verify"
+        title="Spend verification"
+        description="AI spend reconciled to your invoices, attributed to teams, people and tools, and measured against business outcomes."
         actions={snapshots.length > 0 && (
           <label className="flex items-center gap-2 text-label-md text-on-surface-variant">
-            <span className="hidden sm:inline">Snapshot</span>
+            <span className="hidden sm:inline">Period</span>
             <select value={selected ?? ''} onChange={(e) => setSelected(e.target.value)} className={`${input} w-auto max-w-[19rem] pr-8`}>
               {snapshots.map((s) => (
                 <option key={s.id} value={s.id}>
-                  {formatPeriod(s.period_start, s.period_end)} · built {formatDate(s.created_at, true)}
+                  {formatPeriod(s.period_start, s.period_end)} · verified {formatDate(s.created_at, true)}
                 </option>
               ))}
             </select>
@@ -138,44 +157,65 @@ export const PilotReportScreen: React.FC = () => {
         )}
       />
 
+      {canRun && !setup.loading && setup.next && setup.next.id !== 'verify' && (
+        <SetupChecklist {...setup} setScreen={setScreen} currentScreen="pilot-report" />
+      )}
+
       {message && <InlineAlert tone="negative" title="Something went wrong">{message}</InlineAlert>}
 
       {canRun && (
-        <details open={loaded && !report} className="group rounded-xl border border-outline-variant bg-surface-container">
-          <summary className="flex cursor-pointer list-none items-center justify-between gap-3 rounded-xl px-5 py-3.5 [&::-webkit-details-marker]:hidden">
+        <section id="run-verification" className="rounded-xl border border-outline-variant bg-surface-container">
+          <button
+            onClick={() => setRunOpenChoice(!runOpen)}
+            aria-expanded={runOpen} aria-controls="run-verification-form"
+            className="flex w-full items-center justify-between gap-3 rounded-xl px-5 py-3.5 text-left"
+          >
             <span className="flex items-center gap-2.5">
               <Play aria-hidden className="size-4 text-primary" />
-              <span className="text-headline-sm font-semibold text-on-surface">Build a snapshot</span>
-              <span className="hidden text-body-sm text-on-surface-variant sm:inline">Run assignment v0 for a period and store the report</span>
+              <span className="text-headline-sm font-semibold text-on-surface">Run verification</span>
+              <span className="hidden text-body-sm text-on-surface-variant sm:inline">Reconcile a billing period, attribute it and save the result</span>
             </span>
-            <ChevronDown aria-hidden className="size-4 text-outline transition-transform group-open:rotate-180" />
-          </summary>
-          <div className="grid grid-cols-2 gap-3 border-t border-outline-variant px-5 py-4 md:grid-cols-6">
-            <Field label="Period start"><input type="date" value={start} onChange={(e) => setStart(e.target.value)} className={input} /></Field>
-            <Field label="Period end"><input type="date" value={end} onChange={(e) => setEnd(e.target.value)} className={input} /></Field>
-            <Field label="Business unit"><input value={unitName} onChange={(e) => setUnitName(e.target.value)} className={input} /></Field>
-            <Field label="Units in period"><input type="number" min="0" value={unitCount} onChange={(e) => setUnitCount(e.target.value)} className={`${input} num`} /></Field>
-            <Field label="Team (blank = org)"><input value={unitTeam} onChange={(e) => setUnitTeam(e.target.value)} className={input} /></Field>
-            <div className="flex items-end">
-              <button onClick={runAndBuild} disabled={busy || !orgId} className={`${btn.primary} w-full`}>
-                {busy ? <RefreshCw aria-hidden className="size-4 animate-spin" /> : <Play aria-hidden className="size-4" />}
-                {busy ? 'Running…' : 'Run'}
-              </button>
+            <ChevronDown aria-hidden className={`size-4 text-outline transition-transform ${runOpen ? 'rotate-180' : ''}`} />
+          </button>
+          {runOpen && (
+            <div id="run-verification-form" className="grid grid-cols-1 gap-5 border-t border-outline-variant px-5 py-4 lg:grid-cols-[2fr_3fr_auto]">
+              <fieldset>
+                <legend className="mb-2 text-label-md font-semibold text-on-surface">1 · Billing period</legend>
+                <div className="grid grid-cols-2 gap-3">
+                  <Field label="From"><input type="date" value={start} onChange={(e) => { setDatesTouched(true); setStart(e.target.value); }} className={input} /></Field>
+                  <Field label="To"><input type="date" value={end} onChange={(e) => { setDatesTouched(true); setEnd(e.target.value); }} className={input} /></Field>
+                </div>
+                {setup.invoicePeriod && !datesTouched && <p className="mt-1.5 text-label-sm text-on-surface-variant">Matches your invoice period</p>}
+              </fieldset>
+              <fieldset>
+                <legend className="mb-2 text-label-md font-semibold text-on-surface">2 · Business outcome <span className="font-normal text-on-surface-variant">(optional, for cost per outcome)</span></legend>
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-[3fr_2fr_3fr]">
+                  <Field label="What did AI help deliver?"><input value={unitName} onChange={(e) => setUnitName(e.target.value)} placeholder="e.g. tickets resolved" className={input} /></Field>
+                  <Field label="How many this period?"><input type="number" min="0" value={unitCount} onChange={(e) => setUnitCount(e.target.value)} placeholder="e.g. 400" className={`${input} num`} /></Field>
+                  <Field label="For which team?"><input value={unitTeam} onChange={(e) => setUnitTeam(e.target.value)} placeholder="Whole organization" className={input} /></Field>
+                </div>
+              </fieldset>
+              <div className="flex items-end">
+                <button onClick={runAndBuild} disabled={busy || !orgId} className={`${btn.primary} w-full lg:w-auto`}>
+                  {busy ? <RefreshCw aria-hidden className="size-4 animate-spin" /> : <Play aria-hidden className="size-4" />}
+                  {busy ? 'Verifying…' : 'Run verification'}
+                </button>
+              </div>
             </div>
-          </div>
-        </details>
+          )}
+        </section>
       )}
 
       {!loaded ? (
         <Panel><LoadingRows rows={4} label="Loading report" /></Panel>
       ) : !report ? (
         <Panel>
-          <EmptyState icon={FileCheck2} title="No report yet">
-            {canRun ? 'Load the files on Import files, then build a snapshot for the period above.' : 'Ask an owner or admin to build one.'}
+          <EmptyState icon={FileCheck2} title="No verified period yet">
+            {canRun ? 'Upload your invoices and usage first, then run verification for the period above.' : 'Ask an owner or admin to run a verification.'}
           </EmptyState>
         </Panel>
       ) : (
-        <ReportBody report={report} snapshot={snapshot!} checks={visibleChecks} checksLoaded={!!checks && checks.snapshotId === snapshot?.id} money={money} />
+        <ReportBody report={report} snapshot={snapshot!} checks={visibleChecks} checksLoaded={!!checks && checks.snapshotId === snapshot?.id} money={money} onEditOutcome={canRun ? editOutcome : undefined} />
       )}
     </div>
   );
@@ -189,7 +229,8 @@ const ReportBody: React.FC<{
   checks: Check[];
   checksLoaded: boolean;
   money: (v: Money | null | undefined) => string;
-}> = ({ report, snapshot, checks, checksLoaded, money }) => {
+  onEditOutcome?: () => void;
+}> = ({ report, snapshot, checks, checksLoaded, money, onEditOutcome }) => {
   const reconciled = report.gate.reconciled_to_the_cent;
   const underGate = report.gate.unassigned_share_at_most_20pct;
   const gatePassed = reconciled && underGate;
@@ -208,7 +249,7 @@ const ReportBody: React.FC<{
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
         <Panel
           className="lg:col-span-2"
-          title="Reconciliation"
+          title="Invoice reconciliation"
           description={`${formatPeriod(report.period.start, report.period.end)} · ${report.currency}`}
           actions={reconciled
             ? <StatusBadge tone="positive">Reconciled to the cent</StatusBadge>
@@ -217,7 +258,7 @@ const ReportBody: React.FC<{
           <div className="grid grid-cols-1 items-end gap-x-6 gap-y-4 sm:grid-cols-3 xl:grid-cols-[1fr_auto_1fr_auto_1fr]">
             <Metric size="lg" label="Invoice total" value={money(report.totals.invoice_total)} detail="Authority for money" />
             <Equals ok={reconciled} />
-            <Metric size="lg" label="Charges billed" value={money(report.totals.billed_cost)} detail="Sum of invoice lines" />
+            <Metric size="lg" label="Charges found" value={money(report.totals.billed_cost)} detail="Sum of every invoice line" />
             <Equals ok={reconciled} minus />
             <Metric size="lg" label="Difference" value={money(difference)} tone={difference === 0 ? 'positive' : 'negative'} detail={difference === 0 ? 'Nothing unexplained' : 'Investigate before sharing'} />
           </div>
@@ -225,22 +266,22 @@ const ReportBody: React.FC<{
           <div className="mt-6 grid grid-cols-1 gap-6 border-t border-outline-variant pt-5 md:grid-cols-2">
             <div>
               <div className="flex items-baseline justify-between gap-3">
-                <span className="text-label-md text-on-surface-variant">Unassigned share</span>
+                <span className="text-label-md text-on-surface-variant" title="Spend Peek could not tie to a team or person">Unattributed spend</span>
                 <span className="num text-body-md font-semibold text-on-surface">{formatPct(report.unassigned.share)} <span className="font-normal text-on-surface-variant">· {money(report.unassigned.cost)}</span></span>
               </div>
               <div className="mt-3">
                 <Meter
                   value={unassignedShare} threshold={GATE} scaleMax={Math.max(0.4, unassignedShare * 1.15)}
-                  tone={underGate ? 'positive' : 'negative'} label="Unassigned share of spend" thresholdLabel="20% gate"
+                  tone={underGate ? 'positive' : 'negative'} label="Unattributed share of spend" thresholdLabel="20% limit"
                 />
               </div>
               <p className={`mt-1 text-body-sm ${underGate ? 'text-on-surface-variant' : 'text-negative'}`}>
-                {underGate ? `${headroomPts.toFixed(1)} pts under the gate` : `${Math.abs(headroomPts).toFixed(1)} pts over the gate`}
+                {underGate ? `${headroomPts.toFixed(1)} pts under the limit` : `${Math.abs(headroomPts).toFixed(1)} pts over the limit`}
               </p>
             </div>
             <div>
               <div className="flex items-baseline justify-between gap-3">
-                <span className="text-label-md text-on-surface-variant">Spend with usage data</span>
+                <span className="text-label-md text-on-surface-variant">Spend backed by usage data</span>
                 <span className="num text-body-md font-semibold text-on-surface">{formatPct(report.coverage.spend_with_usage_data_share)}</span>
               </div>
               <div className="mt-3">
@@ -255,19 +296,19 @@ const ReportBody: React.FC<{
         </Panel>
 
         <Panel
-          title="Pilot gate"
+          title="Verification result"
           actions={gatePassed ? <StatusBadge tone="positive">Passed</StatusBadge> : <StatusBadge tone="negative">Not met</StatusBadge>}
         >
           <ul className="space-y-2.5">
             <GateRow ok={reconciled} label="Charges reconcile to invoices to the cent" />
-            <GateRow ok={underGate} label="Unassigned share is at most 20%" />
+            <GateRow ok={underGate} label="At most 20% of spend is unattributed" />
           </ul>
           <div className="mt-5 border-t border-outline-variant pt-4">
             <div className="mb-2.5 flex items-baseline justify-between">
-              <h3 className="text-label-md font-semibold text-on-surface">Conservation checks</h3>
+              <h3 className="text-label-md font-semibold text-on-surface" title="Recomputed live: every invoice dollar is accounted for exactly once">Integrity checks</h3>
               {checksLoaded && <span className="num text-label-sm text-on-surface-variant">{checksPassed}/{checks.length} pass · live</span>}
             </div>
-            {!checksLoaded ? <LoadingRows rows={3} label="Running conservation checks" /> : (
+            {!checksLoaded ? <LoadingRows rows={3} label="Running integrity checks" /> : (
               <ul className="space-y-2.5">
                 {checks.map((c) => (
                   <GateRow key={c.invariant} ok={c.pass} label={INVARIANT_LABELS[c.invariant] ?? c.invariant}
@@ -281,13 +322,13 @@ const ReportBody: React.FC<{
 
       {/* Where the money went */}
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-        <Panel title="By vendor" description="Who issued the invoice">
+        <Panel title="By vendor" description="Who sent the invoice">
           <ShareBar rows={rows(report.by_vendor.map((r) => [r.vendor, r.cost]))} label="Spend by vendor" />
         </Panel>
-        <Panel title="By model maker" description="Who published the model">
-          <ShareBar rows={rows(report.by_model_maker.map((r) => [r.publisher, r.cost]))} label="Spend by model maker" />
+        <Panel title="By model provider" description="Who built the model">
+          <ShareBar rows={rows(report.by_model_maker.map((r) => [r.publisher, r.cost]))} label="Spend by model provider" />
         </Panel>
-        <Panel title="By team" description="Assigned through seats and usage">
+        <Panel title="By team" description="Attributed through seats and usage">
           <BarList rows={rows(report.by_team.map((r) => [r.team, r.cost]))} label="Spend by team" />
         </Panel>
         <Panel title="By tool">
@@ -296,15 +337,16 @@ const ReportBody: React.FC<{
       </div>
 
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-5">
-        <Panel className="lg:col-span-2" title="Unit economics"
+        <Panel className="lg:col-span-2" title="Cost per outcome"
+          actions={onEditOutcome && <button onClick={onEditOutcome} className={`${btn.ghost} h-8 text-primary`}>{report.unit_metric ? 'Change' : 'Add outcome'}</button>}
           description={report.unit_metric ? `${Number(report.unit_metric.count).toLocaleString()} ${report.unit_metric.unit} · scope: ${report.unit_metric.scope}` : undefined}>
           {report.unit_metric ? (
             <div className="grid grid-cols-2 gap-6">
-              <Metric label="Marginal per unit" value={money(report.unit_metric.marginal_per_unit)} detail={`Usage charges ${money(report.unit_metric.marginal_cost)}`} />
-              <Metric label="Fully loaded per unit" value={money(report.unit_metric.fully_loaded_per_unit)} detail={`All charges ${money(report.unit_metric.fully_loaded_cost)}`} />
+              <Metric label="Usage cost per outcome" value={money(report.unit_metric.marginal_per_unit)} detail={`Usage charges ${money(report.unit_metric.marginal_cost)}`} />
+              <Metric label="All-in cost per outcome" value={money(report.unit_metric.fully_loaded_per_unit)} detail={`Seats, usage and tax ${money(report.unit_metric.fully_loaded_cost)}`} />
             </div>
           ) : (
-            <EmptyState compact icon={Scale} title="No business unit for this snapshot">Add one when building the next snapshot.</EmptyState>
+            <EmptyState compact icon={Scale} title="No business outcome for this period">Tell Peek what AI helped deliver, such as tickets resolved, to see cost per outcome.</EmptyState>
           )}
         </Panel>
 
@@ -341,10 +383,10 @@ const ReportBody: React.FC<{
 
       <Panel title="Evidence" description="Identifiers to trace any figure back to the ledger">
         <dl className="grid grid-cols-1 gap-x-6 gap-y-3 text-body-sm sm:grid-cols-2 lg:grid-cols-4">
-          <Evidence label="Snapshot" value={snapshot.id} />
-          <Evidence label="Assignment run" value={report.run_id} />
-          <Evidence label="Calculation" value={report.calc_version} />
-          <Evidence label="Built" value={formatDate(snapshot.created_at, true)} plain />
+          <Evidence label="Verification ID" value={snapshot.id} />
+          <Evidence label="Attribution run" value={report.run_id} />
+          <Evidence label="Method" value={report.calc_version} />
+          <Evidence label="Verified" value={formatDate(snapshot.created_at, true)} plain />
         </dl>
       </Panel>
     </>

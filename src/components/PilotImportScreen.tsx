@@ -4,9 +4,11 @@ import { supabase } from '../lib/supabase';
 import { Check, CloudUpload, FileSpreadsheet, Inbox, RefreshCw, ShieldCheck, Upload, UserCheck, UserX } from 'lucide-react';
 import { formatDate } from '../lib/format';
 import { EmptyState, InlineAlert, PageHeader, Panel, StatusBadge } from './ui';
+import { SetupChecklist } from './SetupChecklist';
+import { useSetupProgress } from '../lib/useSetupProgress';
 import { btn, table } from './ui/styles';
 
-// S3 pilot: upload provider files through the pilot-import edge function.
+// Data sources: upload provider files through the pilot-import edge function.
 // Owners and admins only (the function and RLS enforce this too).
 
 const SOURCES = [
@@ -53,10 +55,11 @@ async function fetchLists(orgId: string) {
 
 const SUMMARY_KEYS = ['invoices', 'charges', 'seats', 'consumption_rows', 'consumption_unchanged', 'consumption_revised', 'new_unmatched_identities'];
 
-export const PilotImportScreen: React.FC = () => {
+export const PilotImportScreen: React.FC<{ setScreen: (screen: string) => void }> = ({ setScreen }) => {
   const { currentOrganization } = useAppState();
   const orgId = currentOrganization.id;
   const [kind, setKind] = useState<string>(SOURCES[0].kind);
+  const kindChosen = React.useRef(false);
   const [file, setFile] = useState<File | null>(null);
   const [busy, setBusy] = useState(false);
   const [result, setResult] = useState<ImportResult | null>(null);
@@ -73,6 +76,12 @@ export const PilotImportScreen: React.FC = () => {
         if (!live) return;
         setManifests(m);
         setUnmatched(u);
+        // Until the user picks a source, preselect the first one not loaded yet.
+        if (!kindChosen.current) {
+          const loaded = new Set(m.filter((x) => x.status === 'loaded').map((x) => x.source_kind));
+          const first = SOURCES.find((x) => !loaded.has(x.kind));
+          if (first) setKind(first.kind);
+        }
       });
     }
     return () => { live = false; };
@@ -108,17 +117,20 @@ export const PilotImportScreen: React.FC = () => {
   const accepted = result?.status === 'loaded' || duplicate;
   const selected = SOURCES.find((s) => s.kind === kind) ?? SOURCES[0];
   const loadedKinds = new Set(manifests.filter((m) => m.status === 'loaded').map((m) => m.source_kind));
+  const setup = useSetupProgress(orgId, version);
 
   return (
     <div className="space-y-6">
       <PageHeader
-        eyebrow="Pilot"
-        title="Import files"
-        description="Load invoices first, then the seat inventory, then provider usage exports. Every file is checked against a versioned schema and kept as evidence."
+        eyebrow="Data sources"
+        title="Upload files"
+        description="Start with your AI invoices, then the seat inventory, then usage exports. Every file is checked against a versioned schema and kept as evidence."
       />
 
+      {!setup.loading && <SetupChecklist {...setup} setScreen={setScreen} currentScreen="pilot-import" />}
+
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-5">
-        <Panel className="lg:col-span-2" title="Sources" description="Pick what you are uploading">
+        <Panel className="lg:col-span-2" title="What to upload" description="In this order. Pick the file type you are uploading">
           <ol role="radiogroup" aria-label="File source" className="space-y-1.5">
             {SOURCES.map((s, i) => {
               const on = kind === s.kind;
@@ -127,7 +139,7 @@ export const PilotImportScreen: React.FC = () => {
                 <li key={s.kind}>
                   <button
                     type="button" role="radio" aria-checked={on}
-                    onClick={() => setKind(s.kind)}
+                    onClick={() => { kindChosen.current = true; setKind(s.kind); }}
                     className={`flex w-full items-start gap-3 rounded-lg border px-3 py-2.5 text-left transition-colors ${on
                       ? 'border-primary bg-primary/8'
                       : 'border-transparent hover:bg-surface-container-high'}`}

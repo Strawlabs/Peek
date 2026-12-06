@@ -251,9 +251,9 @@ function AppShell() {
       case 'models': return <ConnectedModelsInventoryScreen />;
       case 'tba': return <TokenBenefitScreen />;
       case 'reports': return <ReportsScreen />;
-      case 'pilot-import': return <PilotImportScreen />;
-      case 'anthropic-connect': return <AnthropicConnectScreen />;
-      case 'pilot-report': return <PilotReportScreen />;
+      case 'pilot-import': return <PilotImportScreen setScreen={setScreen} />;
+      case 'anthropic-connect': return <AnthropicConnectScreen setScreen={setScreen} />;
+      case 'pilot-report': return <PilotReportScreen setScreen={setScreen} />;
       case 'integrations': return <IntegrationsScreen />;
       case 'sandbox': return <ProxyPlaygroundScreen />;
       case 'users': return <UsersScreen />;

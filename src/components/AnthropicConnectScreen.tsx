@@ -3,9 +3,11 @@ import { useAppState } from '../context/StateContext';
 import { supabase } from '../lib/supabase';
 import type { LucideIcon } from 'lucide-react';
 import { Activity, Eye, History, KeyRound, Lock, Plug, Receipt, RefreshCw } from 'lucide-react';
-import { formatDate } from '../lib/format';
+import { formatDate, formatPeriod } from '../lib/format';
 import { EmptyState, InlineAlert, PageHeader, Panel, StatusBadge, type Tone } from './ui';
 import { btn, fieldLabel, input, table } from './ui/styles';
+import { SetupChecklist } from './SetupChecklist';
+import { useSetupProgress } from '../lib/useSetupProgress';
 
 // Connect a Claude Console or Claude Enterprise organization and sync its
 // usage and cost through the anthropic-sync edge function. Owners and admins
@@ -82,7 +84,7 @@ async function invoke(body: Record<string, unknown>): Promise<ActionResult> {
   }
 }
 
-export const AnthropicConnectScreen: React.FC = () => {
+export const AnthropicConnectScreen: React.FC<{ setScreen: (screen: string) => void }> = ({ setScreen }) => {
   const { currentOrganization } = useAppState();
   const orgId = currentOrganization.id;
   const range = previousMonth();
@@ -96,6 +98,18 @@ export const AnthropicConnectScreen: React.FC = () => {
   const [connectors, setConnectors] = useState<ConnectorRow[]>([]);
   const [runs, setRuns] = useState<SyncRunRow[]>([]);
   const [version, setVersion] = useState(0);
+  const setup = useSetupProgress(orgId, version);
+
+  // Default the sync window to the loaded invoices' period until the user edits the dates.
+  const [datesTouched, setDatesTouched] = useState(false);
+  const [appliedPeriod, setAppliedPeriod] = useState<string | null>(null);
+  const invoicePeriod = setup.invoicePeriod;
+  const periodKey = invoicePeriod ? `${invoicePeriod.start}/${invoicePeriod.end}` : null;
+  if (invoicePeriod && periodKey !== appliedPeriod && !datesTouched) {
+    setAppliedPeriod(periodKey);
+    setStart(invoicePeriod.start);
+    setEnd(invoicePeriod.end);
+  }
 
   // Forget the key when leaving the page.
   useEffect(() => () => setSecret(''), []);
@@ -140,10 +154,12 @@ export const AnthropicConnectScreen: React.FC = () => {
   return (
     <div className="space-y-6">
       <PageHeader
-        eyebrow="Pilot"
-        title="Connect Anthropic"
-        description="Pull daily token usage and reported cost from the Claude Console or Claude Enterprise Usage and Cost Analytics API, plus Enterprise seat activity."
+        eyebrow="Data sources"
+        title="Anthropic"
+        description="Connect your Claude Console or Claude Enterprise organization to pull daily token usage and reported cost per key, workspace and person."
       />
+
+      {!setup.loading && <SetupChecklist {...setup} setScreen={setScreen} currentScreen="anthropic-connect" />}
 
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-5">
         <Panel className="lg:col-span-3" title="Credential" description="Used for this session only">
@@ -186,17 +202,20 @@ export const AnthropicConnectScreen: React.FC = () => {
               <div className="flex flex-1 flex-wrap items-end justify-end gap-3">
               <label>
                 <span className={fieldLabel}>From</span>
-                <input type="date" value={start} onChange={(e) => setStart(e.target.value)} min="2026-01-01" className={`${input} w-40`} />
+                <input type="date" value={start} onChange={(e) => { setDatesTouched(true); setStart(e.target.value); }} min="2026-01-01" className={`${input} w-40`} />
               </label>
               <label>
                 <span className={fieldLabel}>To</span>
-                <input type="date" value={end} onChange={(e) => setEnd(e.target.value)} min="2026-01-01" className={`${input} w-40`} />
+                <input type="date" value={end} onChange={(e) => { setDatesTouched(true); setEnd(e.target.value); }} min="2026-01-01" className={`${input} w-40`} />
               </label>
               <button type="button" onClick={() => void run('sync')} disabled={!secret.trim() || !!busy || !orgId || !start || !end} className={btn.primary}>
                 <RefreshCw aria-hidden className={`size-4 ${busy === 'sync' ? 'animate-spin' : ''}`} />
                 {busy === 'sync' ? 'Syncing…' : 'Sync usage and cost'}
               </button>
               </div>
+              {invoicePeriod && !datesTouched && (
+                <p className="w-full text-right text-label-sm text-on-surface-variant">Matches your invoice period, {formatPeriod(invoicePeriod.start, invoicePeriod.end)}</p>
+              )}
             </div>
           </div>
         </Panel>
