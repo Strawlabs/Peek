@@ -1347,7 +1347,8 @@ BEGIN
   FROM public.consumption co
   JOIN public.identity idn ON idn.org_id = co.org_id AND idn.id = co.identity_id
   WHERE co.org_id = p_org_id AND co.superseded_by IS NULL
-    AND co.usage_date BETWEEN p_period_start AND p_period_end;
+    AND co.usage_date BETWEEN p_period_start AND p_period_end
+    AND idn.kind = 'user'; -- API keys and service accounts are not people
 
   -- Unit metric: marginal = usage-based charges; fully loaded = everything
   -- (seats, usage, tax, credits). Team scope uses that team's assignments.
