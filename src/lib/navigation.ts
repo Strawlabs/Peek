@@ -1,0 +1,69 @@
+import type { LucideIcon } from 'lucide-react';
+import {
+  LayoutDashboard, FileCheck2, Upload, Plug, ChartColumn, Coins, Sparkles, FileText,
+  ShieldCheck, Boxes, Puzzle, SquareTerminal, Users, Building2, Settings,
+} from 'lucide-react';
+import { canAdminister, type MemberRole } from './security';
+
+// One navigation model for the sidebar and the command palette, so both apply
+// the same role guards. Screen ids are the ones App.tsx routes on.
+
+export interface NavItem { id: string; name: string; icon: LucideIcon; keywords?: string }
+export interface NavGroup { id: string; label: string | null; items: NavItem[]; collapsible?: boolean }
+
+export function getNavGroups(userRole: string, memberRole: MemberRole | null | undefined): NavGroup[] {
+  const isViewer = userRole === 'Viewer';
+  // S3 file-first pilot: uploads and provider connections are owner/admin only; the report is for every member.
+  const pilotAdmin = canAdminister(memberRole);
+
+  const groups: NavGroup[] = [
+    {
+      id: 'home', label: null, items: [
+        { id: 'overview', name: 'Overview', icon: LayoutDashboard, keywords: 'executive home dashboard' },
+      ],
+    },
+    {
+      id: 'pilot', label: 'Pilot', items: [
+        { id: 'pilot-report', name: 'Pilot report', icon: FileCheck2, keywords: 'reconciliation invoices gate snapshot' },
+        ...(pilotAdmin ? [
+          { id: 'pilot-import', name: 'Import files', icon: Upload, keywords: 'pilot upload invoices seats csv xlsx' },
+          { id: 'anthropic-connect', name: 'Connect Anthropic', icon: Plug, keywords: 'claude console enterprise api key sync' },
+        ] : []),
+      ],
+    },
+    {
+      id: 'analyze', label: 'Analyze', items: [
+        { id: 'spend', name: 'Spend analytics', icon: ChartColumn, keywords: 'ai spend cost' },
+        { id: 'tba', name: 'Token benefit', icon: Coins, keywords: 'token benefit analysis roi' },
+        { id: 'intelligence', name: 'Intelligence', icon: Sparkles, keywords: 'recommendations insights' },
+        { id: 'reports', name: 'Reports', icon: FileText, keywords: 'reports center export email' },
+      ],
+    },
+    {
+      id: 'govern', label: 'Govern', items: [
+        { id: 'governance', name: 'Governance', icon: ShieldCheck, keywords: 'policies audit budgets' },
+        { id: 'models', name: 'Connected models', icon: Boxes, keywords: 'inventory providers' },
+        ...(isViewer ? [] : [{ id: 'integrations', name: 'Integrations', icon: Puzzle, keywords: 'slack keys virtual' }]),
+      ],
+    },
+    {
+      id: 'admin', label: 'Admin', collapsible: true, items: [
+        { id: 'sandbox', name: 'Proxy playground', icon: SquareTerminal, keywords: 'simulation gateway test' },
+        ...(isViewer ? [] : [
+          { id: 'users', name: 'Users & roles', icon: Users, keywords: 'permissions invite' },
+          { id: 'orgs', name: 'Organizations', icon: Building2, keywords: 'tenants' },
+        ]),
+        { id: 'settings', name: 'Settings', icon: Settings, keywords: 'organization account' },
+      ],
+    },
+  ];
+  return groups.filter((g) => g.items.length > 0);
+}
+
+export function findNavItem(groups: NavGroup[], id: string): { group: NavGroup; item: NavItem } | null {
+  for (const group of groups) {
+    const item = group.items.find((i) => i.id === id);
+    if (item) return { group, item };
+  }
+  return null;
+}
