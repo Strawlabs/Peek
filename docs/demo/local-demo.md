@@ -19,12 +19,23 @@ supabase db reset
 - the seven-person people list
 - no invoices or usage: the October 2026 pilot period starts empty
 
-## 2. Serve the edge function
+## 2. Serve the edge functions
+Create `supabase/functions/.env` (git-ignored). It points `anthropic-sync` at the local Anthropic stand-in:
+
+```
+ANTHROPIC_API_BASE=http://kong:8000/functions/v1/anthropic-mock
+PEEK_ANTHROPIC_MOCK=1
+```
+
+Never set these in a deployed project.
+
 In a second terminal:
 
 ```bash
-supabase functions serve pilot-import
+supabase functions serve --env-file supabase/functions/.env
 ```
+
+Recent CLIs serve every function and don't take a function name.
 
 ## 3. Point the app at local Supabase
 `supabase status` prints the local API URL and anon key. Put them in `.env.local` (git-ignored):
@@ -60,6 +71,22 @@ Things worth trying:
 - Upload a usage file before the invoices: it is refused ("load … invoices first").
 - Upload the same file twice: it comes back as `duplicate`.
 - Upload a file under the wrong source type: you get the header and schema errors.
+
+## 5b. Connect Anthropic (simulated)
+Open **Pilot → Connect Anthropic** and set the period to 2026-10-01 to 2026-10-31. These keys only work against the local mock:
+
+| Key | What it simulates |
+|---|---|
+| `sk-ant-admin01-demo-console` | A Claude Console org: the Platform team's "search" key spends $1,000.00 in October (list $1,250.00), matching the invoice's API line. Bob also uses Claude Code through the API. |
+| `sk-ant-api01-demo-enterprise` | A Claude Enterprise org: seat usage by Alice, Bob, Dave and the contractor, plus daily activity and seat summaries. |
+| `sk-ant-admin01-demo-noscope` | A key without analytics access. **Test connection** explains which scope is missing and saves nothing. |
+
+Steps:
+1. Click **Test connection**, then **Sync usage and cost**.
+2. Sync the same period again: it reports **unchanged**.
+3. If you loaded the Claude Team spend export first, the Enterprise sync supersedes those rows for the same day and person, so tokens aren't counted twice.
+
+The Enterprise sync takes about 40 seconds, because it stays under Anthropic's 60 requests a minute.
 
 ## 6. Build the report
 Open **Pilot → Pilot Report** and click **Run**. The defaults are period 2026-10-01 to 2026-10-31, and 400 tickets resolved for the whole org. You should see:
