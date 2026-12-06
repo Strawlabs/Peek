@@ -3,7 +3,7 @@
 BEGIN;
 CREATE EXTENSION IF NOT EXISTS pgtap WITH SCHEMA extensions;
 
-SELECT plan(30);
+SELECT plan(32);
 
 -- ---------------------------------------------------------------------------
 -- 1. Privileges
@@ -48,7 +48,13 @@ SELECT is((SELECT count(*) FROM public.dimension_def WHERE scope <> 'standard' A
           0::bigint, 'Phase 1 registers the standard set and Anthropic keys only');
 SELECT is((SELECT array_agg(DISTINCT mapping_version) FROM (
              SELECT mapping_version FROM public.dimension_mapping UNION ALL SELECT mapping_version FROM public.measure_mapping) v),
-          ARRAY[2], 'mappings describe the current normaliser (mapping version 2)');
+          ARRAY[2, 3], 'mappings describe mapping versions 2 and 3');
+SELECT is((SELECT count(*) FROM public.dimension_mapping
+           WHERE mapping_version = 3 AND source_kind = 'anthropic_analytics_api' AND source_path LIKE 'group.actor%'),
+          0::bigint, 'the version 3 primary pull maps no actor');
+SELECT is((SELECT string_agg(dimension_key, ',' ORDER BY dimension_key) FROM public.dimension_mapping
+           WHERE mapping_version = 3 AND source_kind = 'anthropic_analytics_api' AND source_path IN ('group.service_tier', 'group.cost_type')),
+          'cost_type,service_tier', 'the version 3 primary pull maps service tier and cost component');
 
 -- ---------------------------------------------------------------------------
 -- 3. Definitions are typed and safe to aggregate
@@ -115,24 +121,35 @@ SET LOCAL ROLE authenticated;
 SELECT set_config('request.jwt.claims', '{"sub":"a7a7a7a7-0000-0000-0000-000000000001","role":"authenticated"}', true);
 SELECT set_config('t.conn', public.connector_register('org_reg', 'anthropic', 'claude_enterprise', 'E', 'api_key',
   'sk-ant-api01-…eeee', repeat('e', 64), 'org_R', '[{"adapter":"analytics_usage","status":"ok"}]')::text, true);
--- Rows carrying every attrs key the mapping-v2 normaliser can write.
+-- Rows carrying every attrs key the mapping-v3 normaliser can write.
 SELECT is(public.connector_ingest('org_reg', current_setting('t.conn')::uuid, jsonb_build_object(
   'manifest', jsonb_build_object('sha256', repeat('a', 64)), 'runs', '[]'::jsonb,
-  'consumption', jsonb_build_array(
-    jsonb_build_object('usage_date', '2026-10-03', 'tool', 'api', 'product', 'claude_code', 'model', 'claude-r',
-      'actor_email', 'gone@reg.test', 'actor_kind', 'user', 'input_tokens', 1, 'output_tokens', 1, 'mapping_version', 2,
-      'reported_cost', '0.5', 'reported_currency', 'USD',
-      'attrs', jsonb_build_object('source', 'anthropic_analytics_api', 'workspace_id', 'wrkspc_R', 'api_key_id', 'apikey_R',
-                                  'actor_type', 'user_actor', 'user_id', 'user_R', 'actor_deleted', true, 'partial', true),
-      'dedupe_key', 'u1'),
+  'usage', jsonb_build_array(
     jsonb_build_object('usage_date', '2026-10-03', 'tool', 'api', 'product', 'messages_api', 'model', 'claude-r',
-      'actor_subject', 'apikey_R', 'actor_kind', 'api_key', 'mapping_version', 2, 'reported_cost', '0.1', 'reported_currency', 'USD',
-      'attrs', jsonb_build_object('source', 'anthropic_analytics_api', 'api_key_id', 'apikey_R', 'actor_type', 'api_actor',
+      'service_tier', 'standard', 'actor_subject', 'apikey_R', 'actor_kind', 'api_key', 'input_tokens', 1, 'output_tokens', 1,
+      'mapping_version', 3,
+      'attrs', jsonb_build_object('source', 'anthropic_analytics_api', 'workspace_id', 'wrkspc_R', 'api_key_id', 'apikey_R',
+                                  'partial', true),
+      'dedupe_key', 'u1')),
+  'costs', jsonb_build_array(
+    jsonb_build_object('usage_date', '2026-10-03', 'model', 'claude-r', 'product', 'messages_api', 'workspace_id', 'wrkspc_R',
+      'api_key_id', 'apikey_R', 'service_tier', 'standard', 'cost_type', 'tokens', 'amount', '0.5', 'list_amount', '0.5',
+      'currency', 'USD', 'partial', true, 'mapping_version', 3, 'dedupe_key', 'u1|tokens')),
+  'attribution', jsonb_build_array(
+    jsonb_build_object('usage_date', '2026-10-03', 'tool', 'api', 'product', 'claude_code', 'model', 'claude-r',
+      'actor_email', 'gone@reg.test', 'actor_kind', 'user', 'input_tokens', 1, 'output_tokens', 1, 'mapping_version', 3,
+      'reported_cost', '0.5', 'reported_currency', 'USD',
+      'attrs', jsonb_build_object('source', 'anthropic_actor_attribution', 'workspace_id', 'wrkspc_R', 'api_key_id', 'apikey_R',
+                                  'actor_type', 'user_actor', 'user_id', 'user_R', 'actor_deleted', true, 'partial', true),
+      'dedupe_key', 'x1'),
+    jsonb_build_object('usage_date', '2026-10-03', 'tool', 'api', 'product', 'messages_api', 'model', 'claude-r',
+      'actor_subject', 'apikey_R', 'actor_kind', 'api_key', 'mapping_version', 3, 'reported_cost', '0.1', 'reported_currency', 'USD',
+      'attrs', jsonb_build_object('source', 'anthropic_actor_attribution', 'api_key_id', 'apikey_R', 'actor_type', 'api_actor',
                                   'usage_missing', true),
-      'dedupe_key', 'u2')),
+      'dedupe_key', 'x2')),
   'activity', jsonb_build_array(
     jsonb_build_object('usage_date', '2026-10-03', 'tool', 'claude_app', 'product', 'all', 'actor_email', 'gone@reg.test',
-      'actor_kind', 'user', 'messages', 4, 'mapping_version', 2,
+      'actor_kind', 'user', 'messages', 4, 'mapping_version', 3,
       'attrs', jsonb_build_object('source', 'anthropic_enterprise_activity', 'user_id', 'user_R', 'rbac_group_name', 'Eng',
                                   'web_search_count', 2, 'claude_code', jsonb_build_object('commits', 1, 'sessions', 1)),
       'dedupe_key', 'a1')))) ->> 'status', 'loaded', 'a sync with every normaliser attrs key loads');

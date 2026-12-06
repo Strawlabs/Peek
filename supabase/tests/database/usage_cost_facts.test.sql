@@ -3,7 +3,7 @@
 BEGIN;
 CREATE EXTENSION IF NOT EXISTS pgtap WITH SCHEMA extensions;
 
-SELECT plan(43);
+SELECT plan(46);
 
 -- ---------------------------------------------------------------------------
 -- Fixtures
@@ -24,7 +24,9 @@ CREATE FUNCTION fact_helpers.login(uid text) RETURNS void LANGUAGE plpgsql AS $$
 BEGIN
   PERFORM set_config('request.jwt.claims', json_build_object('sub', uid, 'role', 'authenticated')::text, true);
 END $$;
--- One analytics row, as the normaliser (mapping v2) emits it.
+-- One analytics group with its usage and cost together. fact_helpers.batch
+-- splits it into the mapping-v3 usage[] and costs[] arrays (tier standard,
+-- cost component tokens), as the normaliser sends them.
 CREATE FUNCTION fact_helpers.row(key text, ws text, apikey text, input int, cw5 int, cw1 int,
                                  cost text, list text, usage_missing boolean DEFAULT false) RETURNS jsonb
 LANGUAGE sql AS $$
@@ -41,12 +43,24 @@ LANGUAGE sql AS $$
     'reported_cost', cost, 'reported_currency', CASE WHEN cost IS NOT NULL THEN 'USD' END, 'list_cost', list,
     'attrs', jsonb_strip_nulls(jsonb_build_object('workspace_id', ws, 'api_key_id', apikey,
                                                   'usage_missing', CASE WHEN usage_missing THEN true END)),
-    'dedupe_key', key, 'mapping_version', 2));
+    'dedupe_key', key, 'mapping_version', 3));
 $$;
 CREATE FUNCTION fact_helpers.batch(sha text, rows jsonb) RETURNS jsonb LANGUAGE sql AS $$
   SELECT jsonb_build_object(
     'manifest', jsonb_build_object('sha256', sha, 'period_start', '2026-10-01', 'period_end', '2026-10-31'),
-    'family', 'anthropic_console', 'consumption', rows, 'runs', '[]'::jsonb);
+    'family', 'anthropic_console', 'runs', '[]'::jsonb,
+    'usage', coalesce((SELECT jsonb_agg((r - 'reported_cost' - 'reported_currency' - 'list_cost')
+                                        || jsonb_build_object('service_tier', 'standard',
+                                                              'attrs', (r -> 'attrs') - 'usage_missing'))
+                       FROM jsonb_array_elements(rows) r
+                       WHERE NOT coalesce((r -> 'attrs' ->> 'usage_missing')::boolean, false)), '[]'::jsonb),
+    'costs', coalesce((SELECT jsonb_agg(jsonb_strip_nulls(jsonb_build_object(
+                         'usage_date', r ->> 'usage_date', 'model', r ->> 'model', 'product', r ->> 'product',
+                         'workspace_id', r -> 'attrs' ->> 'workspace_id', 'api_key_id', r -> 'attrs' ->> 'api_key_id',
+                         'service_tier', 'standard', 'cost_type', 'tokens', 'amount', r ->> 'reported_cost',
+                         'list_amount', r ->> 'list_cost', 'currency', r ->> 'reported_currency',
+                         'mapping_version', 3, 'dedupe_key', r ->> 'dedupe_key')))
+                       FROM jsonb_array_elements(rows) r WHERE r ->> 'reported_cost' IS NOT NULL), '[]'::jsonb));
 $$;
 CREATE FUNCTION fact_helpers.ingest(sha_char text, rows jsonb) RETURNS jsonb LANGUAGE sql AS $$
   SELECT public.connector_ingest('org_fact', current_setting('t.conn')::uuid, fact_helpers.batch(repeat(sha_char, 64), rows));
@@ -81,7 +95,9 @@ SELECT is(fact_helpers.ingest('1', jsonb_build_array(
             fact_helpers.row('k3', NULL,       'apikey_01Two', 10,  0, 0, NULL, NULL)))
           - 'sync_id' - 'raw_id',
           '{"status": "loaded", "cost_new": 2, "summary_days": 0, "cost_revised": 0, "cost_unchanged": 0, "consumption_new": 3,
-            "consumption_revised": 0, "consumption_unchanged": 0, "export_rows_superseded": 0, "new_unmatched_identities": 0}'::jsonb,
+            "consumption_revised": 0, "consumption_unchanged": 0, "export_rows_superseded": 0, "new_unmatched_identities": 0,
+            "attribution_new": 0, "attribution_revised": 0, "attribution_unchanged": 0, "older_mapping_superseded": 0,
+            "checks": 0, "checks_mismatched": 0}'::jsonb,
           'first sync: three usage rows, two cost facts');
 SELECT is((SELECT count(*) FROM public.consumption WHERE org_id = 'org_fact' AND reported_cost IS NOT NULL), 0::bigint,
           'API usage rows hold no money');
@@ -93,7 +109,7 @@ SELECT is((SELECT amount::text || '/' || list_amount::text || '/' || currency ||
 SELECT is((SELECT cache_write_5m_tokens || '+' || cache_write_1h_tokens || '=' || cache_write_tokens || ' ws=' || web_search_requests
                   || ' v' || mapping_version || ' ' || evidence_class
            FROM public.consumption WHERE org_id = 'org_fact' AND dedupe_key = 'k1'),
-          '3+2=5 ws=0 v2 reported', 'cache writes are kept by lifetime; mapping version and evidence class are stamped');
+          '3+2=5 ws=0 v3 reported', 'cache writes are kept by lifetime; mapping version and evidence class are stamped');
 SELECT is((SELECT s.kind || ':' || s.external_id FROM public.consumption c JOIN public.provider_scope s ON s.org_id = c.org_id AND s.id = c.scope_id
            WHERE c.org_id = 'org_fact' AND c.dedupe_key = 'k1'),
           'workspace:wrkspc_A', 'usage is keyed to its workspace scope');
@@ -106,8 +122,8 @@ SELECT is((SELECT count(*) FROM public.cost_fact f JOIN public.consumption c
              AND f.provider_account_id = c.provider_account_id AND f.provider_model_id = c.model),
           2::bigint, 'cost facts carry the same scope, principal, account and model as their usage');
 SELECT is((SELECT cell_key FROM public.cost_fact WHERE org_id = 'org_fact' AND dedupe_key = 'k1'),
-          'anthropic|' || current_setting('t.acc') || '|2026-10-03|day,workspace_id,api_key_id,model,product|wrkspc_A|apikey_01One|claude-test-model|messages_api||',
-          'the cell key names provider, account, day, grain and the reported group; tier and cost type are not grouped yet');
+          'anthropic|' || current_setting('t.acc') || '|2026-10-03|day,workspace_id,api_key_id,model,product,service_tier,cost_type|wrkspc_A|apikey_01One|claude-test-model|messages_api|standard|tokens',
+          'the cell key names provider, account, day, grain and every pricing dimension, service tier and cost type included');
 SELECT is((SELECT provider_model_id || ':' || coalesce(model_id, 'unmapped') FROM public.usage_fact
            WHERE org_id = 'org_fact' AND dedupe_key = 'k1'),
           'claude-test-model:unmapped', 'a new model ID is recorded but never mapped by guesswork');
@@ -128,7 +144,8 @@ SELECT is((SELECT count(*) FROM public.consumption WHERE org_id = 'org_fact'), 3
 SELECT is(fact_helpers.ingest('3', jsonb_build_array(
             fact_helpers.row('k1', 'wrkspc_A', 'apikey_01One', 100, 3, 2, '1.40', '1.5')))
           - 'sync_id' - 'raw_id' - 'status' - 'summary_days' - 'export_rows_superseded' - 'new_unmatched_identities'
-          - 'cost_new' - 'consumption_new',
+          - 'cost_new' - 'consumption_new' - 'attribution_new' - 'attribution_revised' - 'attribution_unchanged'
+          - 'older_mapping_superseded' - 'checks' - 'checks_mismatched',
           '{"cost_revised": 1, "cost_unchanged": 0, "consumption_revised": 0, "consumption_unchanged": 1}'::jsonb,
           'a change in cost alone revises the cost fact, not the usage');
 SELECT is((SELECT string_agg(revision || ':' || amount::text || ':' || (superseded_by IS NULL)::text, ',' ORDER BY revision)
@@ -138,7 +155,8 @@ SELECT is((SELECT string_agg(revision || ':' || amount::text || ':' || (supersed
 SELECT is(fact_helpers.ingest('4', jsonb_build_array(
             fact_helpers.row('k1', 'wrkspc_A', 'apikey_01One', 150, 3, 2, '1.40', '1.5')))
           - 'sync_id' - 'raw_id' - 'status' - 'summary_days' - 'export_rows_superseded' - 'new_unmatched_identities'
-          - 'cost_new' - 'consumption_new',
+          - 'cost_new' - 'consumption_new' - 'attribution_new' - 'attribution_revised' - 'attribution_unchanged'
+          - 'older_mapping_superseded' - 'checks' - 'checks_mismatched',
           '{"cost_revised": 0, "cost_unchanged": 1, "consumption_revised": 1, "consumption_unchanged": 0}'::jsonb,
           'a change in usage alone revises the usage, not the cost');
 
@@ -209,6 +227,33 @@ SELECT is(public.iso_date('2026-10-03'), '2026-10-03', 'cell dates are ISO whate
 SET LOCAL datestyle = 'SQL, DMY';
 SELECT is((SELECT count(*) FROM public.cost_fact WHERE org_id = 'org_fact' AND cell_key LIKE '%|2026-10-03|%'), 5::bigint,
           'stored cell keys do not depend on the session DateStyle');
+
+-- ---------------------------------------------------------------------------
+-- 6. Rows from an older mapping are retired when version 3 re-pulls their day
+-- ---------------------------------------------------------------------------
+RESET datestyle;
+-- A version 2 (actor-keyed) usage row and cost fact for the same day.
+INSERT INTO public.consumption (org_id, usage_date, source_kind, raw_id, vendor_party_id, tool, product, model, input_tokens,
+                                provider, provider_account_id, scope_id, mapping_version, dedupe_key, content_hash, attrs)
+SELECT org_id, usage_date, source_kind, raw_id, vendor_party_id, tool, product, model, 1,
+       provider, provider_account_id, scope_id, 2, 'v2|alice', 'h', '{}'
+FROM public.consumption WHERE org_id = 'org_fact' AND dedupe_key = 'k2';
+INSERT INTO public.cost_fact (org_id, source_kind, raw_id, provider, provider_account_id, cost_date, scope_id,
+                              cell_grain, amount, currency, reported_basis, is_usage, mapping_version, dedupe_key, content_hash)
+SELECT org_id, source_kind, raw_id, provider, provider_account_id, cost_date, scope_id,
+       'day,workspace_id,api_key_id,model,product', 9, currency, reported_basis, true, 2, 'v2|alice', 'h'
+FROM public.cost_fact WHERE org_id = 'org_fact' AND dedupe_key = 'k2';
+SET LOCAL ROLE authenticated;
+SELECT fact_helpers.login('e1e1e1e1-0000-0000-0000-000000000001');
+SELECT is((fact_helpers.ingest('9', jsonb_build_array(
+             fact_helpers.row('k2', 'wrkspc_A', 'apikey_01Two', 200, 0, 0, '2.5', '3'))) ->> 'older_mapping_superseded')::int,
+          2, 'a version 3 pull of the day supersedes the version 2 usage row and cost fact');
+RESET ROLE;
+SELECT is((SELECT count(*) FROM public.consumption WHERE org_id = 'org_fact' AND superseded_by IS NULL AND mapping_version < 3)
+        + (SELECT count(*) FROM public.cost_fact WHERE org_id = 'org_fact' AND superseded_by IS NULL AND mapping_version < 3),
+          0::bigint, 'no older-mapping row stays current, so the day is never counted twice');
+SELECT is((SELECT sum(amount) FROM public.cost_fact WHERE org_id = 'org_fact' AND superseded_by IS NULL AND is_usage),
+          3.975::numeric, 'current usage cost is unchanged by the retired version 2 fact');
 
 SELECT * FROM finish();
 ROLLBACK;

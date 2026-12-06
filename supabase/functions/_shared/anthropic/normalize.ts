@@ -31,6 +31,7 @@ export interface ApiGroup {
   product?: string | null;
   workspace_id?: string | null;
   api_key_id?: string | null;
+  service_tier?: string | null;
   cost_type?: string | null;
 }
 
@@ -107,13 +108,37 @@ export interface ConsumptionRow {
   dedupe_key: string;
   /** Version of this source-to-ledger mapping (consumption.mapping_version). */
   mapping_version: number;
+  /** Provider pricing tier (primary pull only). */
+  service_tier?: string | null;
 }
 
 /**
+ * 3: the primary financial pull groups by service_tier (cost also by
+ *    cost_type) instead of actor; usage and cost are separate rows; actor-level
+ *    rows come from a separate attribution pull.
  * 2: cache writes split by lifetime, web searches and list cost as fields, and
- * cost stored apart from usage (cost_fact). 1 was the first normaliser.
+ *    cost stored apart from usage (cost_fact).
+ * 1: the first normaliser.
  */
-export const MAPPING_VERSION = 2;
+export const MAPPING_VERSION = 3;
+
+/** One reported cost component for one primary group and day (cost_fact). */
+export interface CostFactRow {
+  usage_date: string;
+  model: string | null;
+  product: string | null;
+  workspace_id: string | null;
+  api_key_id: string | null;
+  service_tier: string | null;
+  cost_type: string;
+  /** Post-discount, pre-credit, in currency units. */
+  amount: string;
+  list_amount: string | null;
+  currency: string;
+  partial: boolean;
+  dedupe_key: string;
+  mapping_version: number;
+}
 
 const API_PRODUCTS = new Set(['messages_api', 'message_batches_api', 'managed_agents_api', 'claude_console']);
 const APP_PRODUCTS = new Set([
@@ -180,7 +205,10 @@ export interface MergeOptions {
   dataRefreshedAt: string | null;
 }
 
-/** Merges daily usage and cost rows into one consumption row per day and group. */
+/**
+ * Merges the actor pull's daily usage and combined cost into one attribution row
+ * per day and group. Supplementary data: never loaded as money.
+ */
 export function mergeUsageAndCost(usage: UsageRow[], cost: CostRow[], opts: MergeOptions): ConsumptionRow[] {
   const byKey = new Map<string, { u?: UsageRow; c?: CostRow }>();
   for (const u of usage) {
@@ -207,7 +235,7 @@ export function mergeUsageAndCost(usage: UsageRow[], cost: CostRow[], opts: Merg
     // The total is reported only when both parts are, so it always equals their sum.
     const cacheWrite = cw5m !== null && cw1h !== null ? cw5m + cw1h : null;
     const reported = centsToDollars(c?.cost.amount);
-    const attrs: Record<string, unknown> = { source: 'anthropic_analytics_api' };
+    const attrs: Record<string, unknown> = { source: 'anthropic_actor_attribution' };
     if (g.workspace_id) attrs.workspace_id = g.workspace_id;
     if (g.api_key_id) attrs.api_key_id = g.api_key_id;
     if (g.actor) {
@@ -312,4 +340,240 @@ export function activityRows(date: string, rows: UserActivityRow[]): Consumption
     });
   }
   return out;
+}
+
+
+// ---------------------------------------------------------------------------
+// Mapping version 3: the primary financial pull and its reconciliation checks
+// ---------------------------------------------------------------------------
+
+/** Primary pull: every pricing dimension the API offers within its 5-dimension limit. */
+export const PRIMARY_GROUP_BY = ['model', 'product', 'workspace_id', 'api_key_id', 'service_tier'] as const;
+/** cost_type does not count toward the limit (API reference, 2026-12-06). */
+export const PRIMARY_COST_GROUP_BY = [...PRIMARY_GROUP_BY, 'cost_type'] as const;
+/** Supplementary attribution pull: who, without the tier. Never a financial source. */
+export const ATTRIBUTION_GROUP_BY = ['actor', 'model', 'product', 'workspace_id', 'api_key_id'] as const;
+
+const part = (v: string | null | undefined) => v ?? '';
+/** Day and the primary group, without cost_type. */
+export function primaryKey(start: string, g: ApiGroup): string {
+  return [day(start), part(g.model), part(g.product), part(g.workspace_id), part(g.api_key_id), part(g.service_tier)].join('|');
+}
+/** Day and the dimensions the primary and attribution pulls share. */
+export function sharedKey(start: string, g: ApiGroup): string {
+  return [day(start), part(g.model), part(g.product), part(g.workspace_id), part(g.api_key_id)].join('|');
+}
+
+/** "41280.000000" cents -> 41280000000n micro-cents, exactly. null if not a decimal. */
+export function centsToMicro(cents: string | null | undefined): bigint | null {
+  if (cents === null || cents === undefined) return null;
+  const m = /^(-?)(\d+)(?:\.(\d{1,6}))?$/.exec(String(cents).trim());
+  if (!m) return null;
+  const v = BigInt(m[2]) * 1_000_000n + BigInt((m[3] ?? '').padEnd(6, '0'));
+  return m[1] ? -v : v;
+}
+const microToCents = (v: bigint) => {
+  const neg = v < 0n; const a = neg ? -v : v;
+  return `${neg ? '-' : ''}${a / 1_000_000n}.${String(a % 1_000_000n).padStart(6, '0')}`;
+};
+
+/** Usage rows of the primary pull: one per day and primary group. The principal is the API key, when there is one. */
+export function primaryUsageRows(usage: UsageRow[], opts: MergeOptions): ConsumptionRow[] {
+  const watermark = opts.dataRefreshedAt ? Date.parse(opts.dataRefreshedAt) : null;
+  const rows = usage.map((u): ConsumptionRow => {
+    const g = u.group;
+    const input = num(u.usage.uncached_input_tokens);
+    const output = num(u.usage.output_tokens);
+    const cw5m = u.usage.cache_creation ? num(u.usage.cache_creation.ephemeral_5m_input_tokens) : null;
+    const cw1h = u.usage.cache_creation ? num(u.usage.cache_creation.ephemeral_1h_input_tokens) : null;
+    const attrs: Record<string, unknown> = { source: 'anthropic_analytics_api' };
+    if (g.workspace_id) attrs.workspace_id = g.workspace_id;
+    if (g.api_key_id) attrs.api_key_id = g.api_key_id;
+    if (watermark !== null && Date.parse(u.ending_at) > watermark) attrs.partial = true;
+    return {
+      usage_date: day(u.starting_at),
+      vendor: 'Anthropic',
+      publisher: 'Anthropic',
+      tool: toolForProduct(g.product, opts.family),
+      product: g.product ?? null,
+      model: g.model ?? null,
+      actor_email: null,
+      actor_subject: g.api_key_id ?? null,
+      actor_kind: g.api_key_id ? 'api_key' : null,
+      input_tokens: input,
+      output_tokens: output,
+      cache_read_tokens: num(u.usage.cache_read_input_tokens),
+      cache_write_tokens: cw5m !== null && cw1h !== null ? cw5m + cw1h : null,
+      cache_write_5m_tokens: cw5m,
+      cache_write_1h_tokens: cw1h,
+      web_search_requests: num(u.usage.server_tool_use?.web_search_requests),
+      requests: num(u.usage.requests),
+      messages: null,
+      consumed_quantity: input !== null && output !== null ? String(input + output) : null,
+      consumed_unit: input !== null && output !== null ? 'tokens' : null,
+      reported_cost: null,
+      reported_currency: null,
+      list_cost: null,
+      attrs,
+      dedupe_key: primaryKey(u.starting_at, g),
+      mapping_version: MAPPING_VERSION,
+      service_tier: g.service_tier ?? null,
+    };
+  });
+  return rows.sort((a, b) => a.dedupe_key.localeCompare(b.dedupe_key));
+}
+
+/** Cost rows of the primary pull (grouped by cost_type): one per day, primary group and cost component. */
+export function primaryCostRows(cost: CostRow[], opts: Pick<MergeOptions, 'dataRefreshedAt'>): CostFactRow[] {
+  const watermark = opts.dataRefreshedAt ? Date.parse(opts.dataRefreshedAt) : null;
+  return cost
+    .map((c): CostFactRow => {
+      const g = c.group;
+      if (!g.cost_type) throw new Error('primaryCostRows needs rows grouped by cost_type; run reconcileCostTypes first');
+      const amount = centsToDollars(c.cost.amount);
+      if (amount === null) throw new Error(`Unreadable cost amount: ${c.cost.amount}`);
+      return {
+        usage_date: day(c.starting_at),
+        model: g.model ?? null,
+        product: g.product ?? null,
+        workspace_id: g.workspace_id ?? null,
+        api_key_id: g.api_key_id ?? null,
+        service_tier: g.service_tier ?? null,
+        cost_type: g.cost_type,
+        amount,
+        list_amount: centsToDollars(c.cost.list_amount ?? null),
+        currency: c.cost.currency ?? 'USD',
+        partial: watermark !== null && Date.parse(c.ending_at) > watermark,
+        dedupe_key: `${primaryKey(c.starting_at, g)}|${g.cost_type}`,
+        mapping_version: MAPPING_VERSION,
+      };
+    })
+    .sort((a, b) => a.dedupe_key.localeCompare(b.dedupe_key));
+}
+
+export interface CheckMismatch {
+  key: string;
+  measure: string;
+  expected: string | null;
+  actual: string | null;
+}
+
+export interface ReconciliationCheck {
+  check: 'cost_type_vs_combined' | 'actor_vs_primary';
+  window_start: string;
+  window_end: string;
+  status: 'ok' | 'mismatch' | 'not_run';
+  groups_compared: number;
+  /** At most 50 examples; mismatch_count has the total. */
+  mismatches: CheckMismatch[];
+  mismatch_count: number;
+  /** Why the check could not run, or what failed. */
+  note: string | null;
+}
+
+const MAX_EXAMPLES = 50;
+function finish(check: ReconciliationCheck['check'], w: [string, string], groups: number, all: CheckMismatch[], note: string | null = null): ReconciliationCheck {
+  return {
+    check, window_start: w[0], window_end: w[1], status: all.length ? 'mismatch' : 'ok',
+    groups_compared: groups, mismatches: all.slice(0, MAX_EXAMPLES), mismatch_count: all.length, note,
+  };
+}
+export function checkNotRun(check: ReconciliationCheck['check'], w: [string, string], note: string): ReconciliationCheck {
+  return { check, window_start: w[0], window_end: w[1], status: 'not_run', groups_compared: 0, mismatches: [], mismatch_count: 0, note };
+}
+
+/**
+ * Do the cost_type components add up to the combined total, exactly, for every
+ * primary group? Undocumented in the API reference, so checked on every pull.
+ */
+export function reconcileCostTypes(typed: CostRow[], combined: CostRow[], w: [string, string]): ReconciliationCheck {
+  const out: CheckMismatch[] = [];
+  const sums = new Map<string, { amount: bigint; list: bigint | null }>();
+  for (const c of typed) {
+    const k = primaryKey(c.starting_at, c.group);
+    if (!c.group.cost_type) {
+      out.push({ key: k, measure: 'cost_type', expected: 'a cost component', actual: null });
+      continue;
+    }
+    const a = centsToMicro(c.cost.amount);
+    const l = centsToMicro(c.cost.list_amount ?? null);
+    if (a === null) { out.push({ key: k, measure: 'amount', expected: 'a decimal', actual: String(c.cost.amount) }); continue; }
+    const cur = sums.get(k) ?? { amount: 0n, list: 0n };
+    sums.set(k, { amount: cur.amount + a, list: cur.list === null || l === null ? null : cur.list + l });
+  }
+  const seen = new Set<string>();
+  for (const c of combined) {
+    const k = primaryKey(c.starting_at, c.group);
+    if (c.group.cost_type) { out.push({ key: k, measure: 'cost_type', expected: null, actual: c.group.cost_type }); continue; }
+    if (seen.has(k)) { out.push({ key: k, measure: 'duplicate_group', expected: null, actual: k }); continue; }
+    seen.add(k);
+    const s = sums.get(k) ?? { amount: 0n, list: 0n };
+    const a = centsToMicro(c.cost.amount);
+    if (a === null || a !== s.amount) out.push({ key: k, measure: 'amount', expected: String(c.cost.amount), actual: microToCents(s.amount) });
+    const l = centsToMicro(c.cost.list_amount ?? null);
+    if (l !== null && s.list !== null && l !== s.list) out.push({ key: k, measure: 'list_amount', expected: String(c.cost.list_amount), actual: microToCents(s.list) });
+  }
+  for (const [k, s] of sums) {
+    if (!seen.has(k) && s.amount !== 0n) out.push({ key: k, measure: 'amount', expected: null, actual: microToCents(s.amount) });
+  }
+  return finish('cost_type_vs_combined', w, new Set([...sums.keys(), ...seen]).size, out);
+}
+
+const USAGE_MEASURES: Array<[string, (u: UsageRow['usage']) => number | null]> = [
+  ['uncached_input_tokens', (u) => num(u.uncached_input_tokens)],
+  ['output_tokens', (u) => num(u.output_tokens)],
+  ['cache_read_input_tokens', (u) => num(u.cache_read_input_tokens)],
+  ['ephemeral_5m_input_tokens', (u) => num(u.cache_creation?.ephemeral_5m_input_tokens)],
+  ['ephemeral_1h_input_tokens', (u) => num(u.cache_creation?.ephemeral_1h_input_tokens)],
+  ['web_search_requests', (u) => num(u.server_tool_use?.web_search_requests)],
+  ['requests', (u) => num(u.requests)],
+];
+
+/**
+ * Does the actor pull add up to the primary pull on the dimensions they share
+ * (day, model, product, workspace, API key)? Usage measures, and combined cost.
+ * Until it does on real data, actor rows are attribution only.
+ */
+export function reconcileAttribution(
+  primary: { usage: UsageRow[]; combinedCost: CostRow[] },
+  actor: { usage: UsageRow[]; cost: CostRow[] },
+  w: [string, string],
+): ReconciliationCheck {
+  const sumUsage = (rows: UsageRow[]) => {
+    const m = new Map<string, Map<string, bigint>>();
+    for (const r of rows) {
+      const k = sharedKey(r.starting_at, r.group);
+      const acc = m.get(k) ?? new Map<string, bigint>();
+      for (const [name, get] of USAGE_MEASURES) acc.set(name, (acc.get(name) ?? 0n) + BigInt(get(r.usage) ?? 0));
+      m.set(k, acc);
+    }
+    return m;
+  };
+  const sumCost = (rows: CostRow[]) => {
+    const m = new Map<string, bigint>();
+    for (const r of rows) {
+      const k = sharedKey(r.starting_at, r.group);
+      m.set(k, (m.get(k) ?? 0n) + (centsToMicro(r.cost.amount) ?? 0n));
+    }
+    return m;
+  };
+  const out: CheckMismatch[] = [];
+  const pu = sumUsage(primary.usage);
+  const au = sumUsage(actor.usage);
+  for (const k of new Set([...pu.keys(), ...au.keys()])) {
+    for (const [name] of USAGE_MEASURES) {
+      const e = pu.get(k)?.get(name) ?? 0n;
+      const a = au.get(k)?.get(name) ?? 0n;
+      if (e !== a) out.push({ key: k, measure: name, expected: String(e), actual: String(a) });
+    }
+  }
+  const pc = sumCost(primary.combinedCost);
+  const ac = sumCost(actor.cost);
+  const keys = new Set([...pu.keys(), ...au.keys(), ...pc.keys(), ...ac.keys()]);
+  for (const k of new Set([...pc.keys(), ...ac.keys()])) {
+    const e = pc.get(k) ?? 0n;
+    const a = ac.get(k) ?? 0n;
+    if (e !== a) out.push({ key: k, measure: 'amount', expected: microToCents(e), actual: microToCents(a) });
+  }
+  return finish('actor_vs_primary', w, keys.size, out);
 }

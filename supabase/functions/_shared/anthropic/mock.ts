@@ -30,66 +30,130 @@ function familyFor(key: string | null): Family | 'noscope' | null {
   return null;
 }
 
-interface DayRow {
+/**
+ * One atom of usage at the finest grain the mock knows (every dimension the
+ * API can group by that Peek uses), with its cost split by cost_type. Responses
+ * aggregate atoms by the requested group_by, as the API does.
+ */
+interface Atom {
   day: string;
-  group: Record<string, unknown>;
+  actor: Record<string, unknown>;
+  model: string;
+  product: string;
+  workspace_id: string | null;
+  api_key_id: string | null;
+  service_tier: string;
   uncached: number;
   output: number;
   cacheRead: number;
   cache5m: number;
+  webSearch: number;
   requests: number;
-  costCents: string; // fractional cents, 6 dp
-  listCents: string;
+  /** cost_type -> [amount, list_amount] in cents. */
+  costs: Record<string, [number, number]>;
 }
 
 const user = (id: string, email: string, name: string) => ({ type: 'user_actor', user_id: id, email_address: email, name, deleted: false });
 const cents = (c: number) => c.toFixed(6);
 
 /** Usage for one day. October 2026 matches the pilot fixtures' invoices. */
-function rowsForDay(family: Family, day: string): DayRow[] {
+function atomsForDay(family: Family, day: string): Atom[] {
   const d = Number(day.slice(8, 10));
-  const rows: DayRow[] = [];
+  const atoms: Atom[] = [];
   if (family === 'console') {
     // The Platform team's "search" key: $50.00 a day on the first 20 days of
     // each month (list $62.50) = $1,000.00 in October, the invoice's API line.
+    // Split across the standard and batch tiers, with some web search.
     if (d <= 20) {
-      rows.push({
-        day,
-        group: { actor: { type: 'api_actor', api_key_id: 'apikey_01SEARCHPLATFORM' }, model: 'claude-sonnet', product: 'messages_api', workspace_id: 'wrkspc_01PLATFORM', api_key_id: 'apikey_01SEARCHPLATFORM' },
-        uncached: 9_000_000, output: 1_500_000, cacheRead: 4_000_000, cache5m: 250_000, requests: 3_000,
-        costCents: cents(5000), listCents: cents(6250),
+      const key = { type: 'api_actor', api_key_id: 'apikey_01SEARCHPLATFORM' };
+      atoms.push({
+        day, actor: key, model: 'claude-sonnet', product: 'messages_api', workspace_id: 'wrkspc_01PLATFORM', api_key_id: 'apikey_01SEARCHPLATFORM',
+        service_tier: 'standard', uncached: 6_000_000, output: 1_000_000, cacheRead: 3_000_000, cache5m: 200_000, webSearch: 20, requests: 2_000,
+        costs: { tokens: [3000, 3750], web_search: [200, 200] },
+      });
+      atoms.push({
+        day, actor: key, model: 'claude-sonnet', product: 'message_batches_api', workspace_id: 'wrkspc_01PLATFORM', api_key_id: 'apikey_01SEARCHPLATFORM',
+        service_tier: 'batch', uncached: 3_000_000, output: 500_000, cacheRead: 1_000_000, cache5m: 50_000, webSearch: 0, requests: 1_000,
+        costs: { tokens: [1800, 2300] },
       });
     }
-    // Claude Code through the API by a developer, billed on usage: tokens only, cost reported at 0 in this demo org.
+    // Claude Code through the API by a developer signed in as a user (no API key): tokens, cost 0 in this demo org.
     if (d % 3 === 0) {
-      rows.push({
-        day,
-        group: { actor: user('user_01BOB', 'bob@acme.test', 'Bob Example'), model: 'claude-sonnet', product: 'claude_code', workspace_id: 'wrkspc_01PLATFORM', api_key_id: null },
-        uncached: 40_000, output: 12_000, cacheRead: 200_000, cache5m: 0, requests: 60,
-        costCents: cents(0), listCents: cents(0),
+      atoms.push({
+        day, actor: user('user_01BOB', 'bob@acme.test', 'Bob Example'), model: 'claude-sonnet', product: 'claude_code', workspace_id: 'wrkspc_01PLATFORM', api_key_id: null,
+        service_tier: 'standard', uncached: 40_000, output: 12_000, cacheRead: 200_000, cache5m: 0, webSearch: 0, requests: 60, costs: { tokens: [0, 0] },
       });
     }
   } else {
     // Enterprise seat users. Seat-covered usage reports zero cost; only the
     // contractor's overage on usage credits has a cost.
-    if (d % 2 === 1) {
-      rows.push({ day, group: { actor: user('user_01ALICE', 'alice@acme.test', 'Alice Example'), model: 'claude-sonnet', product: 'chat', workspace_id: null, api_key_id: null },
-        uncached: 30_000, output: 9_000, cacheRead: 0, cache5m: 0, requests: 40, costCents: cents(0), listCents: cents(0) });
-    }
-    if (d % 3 === 0) {
-      rows.push({ day, group: { actor: user('user_01BOB', 'bob@acme.test', 'Bob Example'), model: 'claude-sonnet', product: 'claude_code', workspace_id: null, api_key_id: null },
-        uncached: 20_000, output: 10_000, cacheRead: 50_000, cache5m: 0, requests: 25, costCents: cents(0), listCents: cents(0) });
-    }
-    if (d === 4) {
-      rows.push({ day, group: { actor: user('user_01DAVE', 'dave@acme.test', 'Dave Example'), model: 'claude-sonnet', product: 'chat', workspace_id: null, api_key_id: null },
-        uncached: 1_000, output: 500, cacheRead: 0, cache5m: 0, requests: 2, costCents: cents(0), listCents: cents(0) });
-    }
-    if (d === 5) {
-      rows.push({ day, group: { actor: user('user_01CONTRACTOR', 'contractor@other.test', 'Contractor'), model: 'claude-opus', product: 'chat', workspace_id: null, api_key_id: null },
-        uncached: 50_000, output: 50_000, cacheRead: 0, cache5m: 0, requests: 12, costCents: cents(275), listCents: cents(275) });
+    const seat = (who: Record<string, unknown>, product: string, uncached: number, output: number, cacheRead: number, requests: number, model = 'claude-sonnet', cost = 0): Atom => ({
+      day, actor: who, model, product, workspace_id: null, api_key_id: null, service_tier: 'standard',
+      uncached, output, cacheRead, cache5m: 0, webSearch: 0, requests, costs: { tokens: [cost, cost] },
+    });
+    if (d % 2 === 1) atoms.push(seat(user('user_01ALICE', 'alice@acme.test', 'Alice Example'), 'chat', 30_000, 9_000, 0, 40));
+    if (d % 3 === 0) atoms.push(seat(user('user_01BOB', 'bob@acme.test', 'Bob Example'), 'claude_code', 20_000, 10_000, 50_000, 25));
+    if (d === 4) atoms.push(seat(user('user_01DAVE', 'dave@acme.test', 'Dave Example'), 'chat', 1_000, 500, 0, 2));
+    if (d === 5) atoms.push(seat(user('user_01CONTRACTOR', 'contractor@other.test', 'Contractor'), 'chat', 50_000, 50_000, 0, 12, 'claude-opus', 275));
+  }
+  return atoms;
+}
+
+const GROUPABLE = ['actor', 'model', 'product', 'workspace_id', 'api_key_id', 'service_tier'] as const;
+
+/** Faults a test key can ask for, to exercise Peek's reconciliation checks. */
+interface Faults {
+  /** Each day, the combined cost of the first group is one cent higher than its components. */
+  costTypeMismatch: boolean;
+  /** The actor-grouped pulls leave out user-signed-in usage. */
+  actorGap: boolean;
+}
+
+/** The analytics rows for one day, aggregated by group_by. */
+function analyticsRows(family: Family, day: string, groupBy: string[], kind: 'usage' | 'cost', faults: Faults): unknown[] {
+  const dims = GROUPABLE.filter((g) => groupBy.includes(g));
+  const byCostType = kind === 'cost' && groupBy.includes('cost_type');
+  let atoms = atomsForDay(family, day);
+  if (faults.actorGap && groupBy.includes('actor')) atoms = atoms.filter((a) => a.actor.type !== 'user_actor');
+  const groups = new Map<string, { group: Record<string, unknown>; atoms: Atom[] }>();
+  for (const a of atoms) {
+    const group = Object.fromEntries(dims.map((g) => [g, a[g]]));
+    const k = JSON.stringify(group);
+    const cur = groups.get(k) ?? { group, atoms: [] };
+    cur.atoms.push(a);
+    groups.set(k, cur);
+  }
+  const base = { starting_at: `${day}T00:00:00Z`, ending_at: `${addDays(day, 1)}T00:00:00Z` };
+  const out: unknown[] = [];
+  let first = true;
+  for (const { group, atoms: as } of [...groups.values()].sort((x, y) => JSON.stringify(x.group).localeCompare(JSON.stringify(y.group)))) {
+    const sum = (f: (a: Atom) => number) => as.reduce((t, a) => t + f(a), 0);
+    if (kind === 'usage') {
+      out.push({ ...base, group, usage: {
+        uncached_input_tokens: sum((a) => a.uncached), output_tokens: sum((a) => a.output),
+        cache_read_input_tokens: sum((a) => a.cacheRead),
+        cache_creation: { ephemeral_5m_input_tokens: sum((a) => a.cache5m), ephemeral_1h_input_tokens: 0 },
+        requests: sum((a) => a.requests), server_tool_use: { web_search_requests: sum((a) => a.webSearch) },
+        total_tokens: sum((a) => a.uncached + a.output + a.cacheRead + a.cache5m),
+      } });
+    } else if (byCostType) {
+      const types = [...new Set(as.flatMap((a) => Object.keys(a.costs)))].sort();
+      for (const t of types) {
+        out.push({ ...base, group: { ...group, cost_type: t }, cost: {
+          amount: cents(sum((a) => a.costs[t]?.[0] ?? 0)), list_amount: cents(sum((a) => a.costs[t]?.[1] ?? 0)), currency: 'USD', requests: null,
+        } });
+      }
+    } else {
+      const extra = faults.costTypeMismatch && first ? 1 : 0;
+      first = false;
+      out.push({ ...base, group, cost: {
+        amount: cents(sum((a) => Object.values(a.costs).reduce((t, c) => t + c[0], 0)) + extra),
+        list_amount: cents(sum((a) => Object.values(a.costs).reduce((t, c) => t + c[1], 0))),
+        currency: 'USD', requests: sum((a) => a.requests),
+      } });
     }
   }
-  return rows;
+  return out;
 }
 
 function parseQuery(url: URL): Record<string, string | string[]> {
@@ -149,27 +213,14 @@ export function handleMockRequest(urlText: string, headers: Record<string, strin
     if ((Date.parse(endExcl) - Date.parse(start)) / DAY_MS > 31) return error(400, 'invalid_request_error', 'The range may span at most 31 days');
 
     const watermarkDay = refreshed.slice(0, 10);
+    const groupBy = Array.isArray(q.group_by) ? q.group_by : q.group_by ? [String(q.group_by)] : [];
+    const counted = groupBy.filter((g) => g !== 'cost_type' && g !== 'token_type');
+    if (counted.length > 5) return error(400, 'invalid_request_error', 'group_by accepts at most 5 values, not counting cost_type and token_type');
+    if (path.endsWith('/usage') && groupBy.includes('cost_type')) return error(400, 'invalid_request_error', 'cost_type is not a valid group_by value for usage');
+    const faults: Faults = { costTypeMismatch: (key ?? '').includes('-mismatch'), actorGap: (key ?? '').includes('-actorgap') };
     const rows: unknown[] = [];
     for (let d = start; d < endExcl && d <= watermarkDay; d = addDays(d, 1)) {
-      for (const r of rowsForDay(family, d)) {
-        const base = { starting_at: `${d}T00:00:00Z`, ending_at: `${addDays(d, 1)}T00:00:00Z`, group: r.group };
-        if (path.endsWith('/usage')) {
-          rows.push({
-            ...base,
-            usage: {
-              uncached_input_tokens: r.uncached,
-              output_tokens: r.output,
-              cache_read_input_tokens: r.cacheRead,
-              cache_creation: { ephemeral_5m_input_tokens: r.cache5m, ephemeral_1h_input_tokens: 0 },
-              requests: r.requests,
-              server_tool_use: { web_search_requests: 0 },
-              total_tokens: r.uncached + r.output + r.cacheRead + r.cache5m,
-            },
-          });
-        } else {
-          rows.push({ ...base, cost: { amount: r.costCents, list_amount: r.listCents, currency: 'USD', requests: r.requests } });
-        }
-      }
+      rows.push(...analyticsRows(family, d, groupBy, path.endsWith('/usage') ? 'usage' : 'cost', faults));
     }
     const limit = Math.min(Math.max(Number(q.limit ?? 20) || 20, 1), 1000);
     return paginate(rows, limit, q.page as string | undefined, rows.length || start <= watermarkDay ? refreshed : null);
@@ -182,11 +233,11 @@ export function handleMockRequest(urlText: string, headers: Record<string, strin
       const date = String(q.date ?? '');
       if (!date) return error(400, 'invalid_request_error', 'date is required');
       if (date > latest) return error(400, 'invalid_request_error', `Data for ${date} is not available yet; the latest available day is ${latest}`);
-      const users = rowsForDay('enterprise', date)
-        .filter((r) => (r.group.actor as { type: string }).type === 'user_actor')
+      const users = atomsForDay('enterprise', date)
+        .filter((r) => r.actor.type === 'user_actor')
         .map((r) => {
-          const a = r.group.actor as { user_id: string; email_address: string };
-          const code = r.group.product === 'claude_code';
+          const a = r.actor as { user_id: string; email_address: string };
+          const code = r.product === 'claude_code';
           return {
             user: { type: 'user', id: a.user_id, email_address: a.email_address },
             chat_metrics: { message_count: code ? 0 : r.requests, distinct_conversation_count: code ? 0 : 3 },
@@ -204,7 +255,7 @@ export function handleMockRequest(urlText: string, headers: Record<string, strin
     const e = String(q.ending_date ?? '') || addDays(latest, 1);
     const out: unknown[] = [];
     for (let d = s; d && d < e && d <= latest; d = addDays(d, 1)) {
-      const active = rowsForDay('enterprise', d).length;
+      const active = atomsForDay('enterprise', d).length;
       out.push({ starting_at: `${d}T00:00:00Z`, ending_at: `${addDays(d, 1)}T00:00:00Z`, assigned_seat_count: 5, pending_invite_count: 0, daily_active_user_count: active, weekly_active_user_count: 4, monthly_active_user_count: 4 });
     }
     return paginate(out, Math.min(Number(q.limit ?? 100) || 100, 1000), q.page as string | undefined);

@@ -10,10 +10,20 @@ import {
   type ErrorKind,
 } from './client.ts';
 import {
+  ATTRIBUTION_GROUP_BY,
+  PRIMARY_COST_GROUP_BY,
+  PRIMARY_GROUP_BY,
   activityRows,
+  checkNotRun,
   mergeUsageAndCost,
+  primaryCostRows,
+  primaryUsageRows,
+  reconcileAttribution,
+  reconcileCostTypes,
   type ConsumptionRow,
+  type CostFactRow,
   type CostRow,
+  type ReconciliationCheck,
   type OrgFamily,
   type UsageRow,
   type UserActivityRow,
@@ -25,10 +35,10 @@ export const LOOKBACK_DAYS = 365;
 /** At most this many days per sync call, to stay inside one edge-function run. */
 export const MAX_SYNC_DAYS = 93;
 
-/** group_by for both endpoints: at most 5 dimensions. */
-export const GROUP_BY = ['actor', 'model', 'product', 'workspace_id', 'api_key_id'] as const;
 
-export type AdapterId = 'analytics_usage' | 'analytics_cost' | 'enterprise_activity' | 'enterprise_summaries' | 'organization_info';
+export type AdapterId =
+  | 'analytics_usage' | 'analytics_cost' | 'analytics_cost_combined' | 'actor_usage' | 'actor_cost'
+  | 'enterprise_activity' | 'enterprise_summaries' | 'organization_info';
 export type CapabilityStatus = 'ok' | 'forbidden' | 'not_available' | 'unauthorized' | 'hipaa_unsupported' | 'error';
 
 export interface Capability {
@@ -160,14 +170,24 @@ export interface SyncResult {
   family: OrgFamily;
   window_start: string;
   window_end: string;
-  consumption: ConsumptionRow[];
+  /** Primary pull, usage: one row per day and primary group (consumption). */
+  usage: ConsumptionRow[];
+  /** Primary pull, cost by component: loaded only for windows whose cost_type check passed (cost_fact). */
+  costs: CostFactRow[];
+  /** Actor pull: supplementary attribution, never a financial source (actor_attribution). */
+  attribution: ConsumptionRow[];
   activity: ConsumptionRow[];
   summaries: Array<{ summary_date: string; metrics: Record<string, unknown> }>;
+  /** Reconciliation checks, one of each per window. */
+  checks: ReconciliationCheck[];
   runs: AdapterRun[];
   /** Earliest data_refreshed_at across the usage/cost exports read: data after it is partial. */
   complete_through: string | null;
   /** Raw API rows, kept as evidence. */
-  evidence: { usage: UsageRow[]; cost: CostRow[]; activity: Record<string, UserActivityRow[]>; summaries: unknown[] };
+  evidence: {
+    usage: UsageRow[]; cost: CostRow[]; cost_combined: CostRow[]; actor_usage: UsageRow[]; actor_cost: CostRow[];
+    activity: Record<string, UserActivityRow[]>; summaries: unknown[];
+  };
   warnings: string[];
 }
 
@@ -186,54 +206,105 @@ export async function syncRange(
 ): Promise<SyncResult> {
   const windows = planWindows(start, end, today);
   const lastDay = addDays(windows[windows.length - 1].endExclusive, -1);
-  const usage: UsageRow[] = [];
-  const cost: CostRow[] = [];
+  const ev: SyncResult['evidence'] = { usage: [], cost: [], cost_combined: [], actor_usage: [], actor_cost: [], activity: {}, summaries: [] };
+  const verifiedCost: CostRow[] = [];
+  const checks: ReconciliationCheck[] = [];
   const runs: AdapterRun[] = [];
   const warnings: string[] = [];
   const watermarks: string[] = [];
 
+  // Five pulls per window. Only the first two feed the ledger: usage, and cost
+  // by component once it reconciles with the combined cost.
+  const pulls = [
+    ['analytics_usage', '/v1/organizations/analytics/usage', PRIMARY_GROUP_BY],
+    ['analytics_cost', '/v1/organizations/analytics/cost', PRIMARY_COST_GROUP_BY],
+    ['analytics_cost_combined', '/v1/organizations/analytics/cost', PRIMARY_GROUP_BY],
+    ['actor_usage', '/v1/organizations/analytics/usage', ATTRIBUTION_GROUP_BY],
+    ['actor_cost', '/v1/organizations/analytics/cost', ATTRIBUTION_GROUP_BY],
+  ] as const;
+
   for (const w of windows) {
     const windowEnd = addDays(w.endExclusive, -1);
-    const query = {
-      starting_at: `${w.start}T00:00:00Z`,
-      ending_at: `${w.endExclusive}T00:00:00Z`,
-      time_bucket_width: '1d',
-      group_by: GROUP_BY,
-      order_by: 'time',
-      order: 'asc',
-      limit: 1000,
-    };
-    for (const [adapter, path, sink] of [
-      ['analytics_usage', '/v1/organizations/analytics/usage', usage],
-      ['analytics_cost', '/v1/organizations/analytics/cost', cost],
-    ] as const) {
+    const win: [string, string] = [w.start, windowEnd];
+    const got: Partial<Record<(typeof pulls)[number][0], Array<UsageRow & CostRow>>> = {};
+    const runAt: Partial<Record<string, AdapterRun>> = {};
+    for (const [adapter, path, groupBy] of pulls) {
+      const query = {
+        starting_at: `${w.start}T00:00:00Z`,
+        ending_at: `${w.endExclusive}T00:00:00Z`,
+        time_bucket_width: '1d',
+        group_by: groupBy,
+        order_by: 'time',
+        order: 'asc',
+        limit: 1000,
+      };
       try {
         const res = await client.getAll<UsageRow & CostRow>(path, query, ANALYTICS_USAGE_COST_BETA);
-        (sink as Array<UsageRow & CostRow>).push(...res.rows);
+        got[adapter] = res.rows;
         if (res.data_refreshed_at) watermarks.push(res.data_refreshed_at);
         else if (res.rows.length === 0) warnings.push(`${adapter}: no export covers ${w.start}..${windowEnd} yet`);
-        runs.push({ adapter, window_start: w.start, window_end: windowEnd, status: 'ok', pages: res.pages, rows_read: res.rows.length, data_refreshed_at: res.data_refreshed_at, error: null });
+        runAt[adapter] = { adapter, window_start: w.start, window_end: windowEnd, status: 'ok', pages: res.pages, rows_read: res.rows.length, data_refreshed_at: res.data_refreshed_at, error: null };
       } catch (e) {
         if (e instanceof AnthropicApiError && e.kind === 'unauthorized') throw e;
-        runs.push({ adapter, window_start: w.start, window_end: windowEnd, status: 'failed', pages: 0, rows_read: 0, data_refreshed_at: null, error: errInfo(e) });
+        runAt[adapter] = { adapter, window_start: w.start, window_end: windowEnd, status: 'failed', pages: 0, rows_read: 0, data_refreshed_at: null, error: errInfo(e) };
       }
     }
+    ev.usage.push(...(got.analytics_usage ?? []));
+    ev.cost.push(...(got.analytics_cost ?? []));
+    ev.cost_combined.push(...(got.analytics_cost_combined ?? []));
+    ev.actor_usage.push(...(got.actor_usage ?? []));
+    ev.actor_cost.push(...(got.actor_cost ?? []));
+
+    // Cost by component is loaded only when it reconciles with the combined total.
+    if (got.analytics_cost && got.analytics_cost_combined) {
+      const check = reconcileCostTypes(got.analytics_cost, got.analytics_cost_combined, win);
+      checks.push(check);
+      if (check.status === 'ok') {
+        verifiedCost.push(...got.analytics_cost);
+      } else {
+        runAt.analytics_cost = { ...runAt.analytics_cost!, status: 'failed',
+          error: { kind: 'reconciliation_mismatch', status: null,
+                   message: `cost_type components do not add up to the combined cost in ${check.mismatch_count} case(s); cost for ${w.start}..${windowEnd} was not loaded` } };
+        warnings.push(`Cost for ${w.start}..${windowEnd} was not loaded: the cost_type breakdown does not reconcile with the combined cost (${check.mismatch_count} mismatches). See the reconciliation check.`);
+      }
+    } else {
+      checks.push(checkNotRun('cost_type_vs_combined', win, 'a cost pull failed'));
+      if (got.analytics_cost) {
+        runAt.analytics_cost = { ...runAt.analytics_cost!, status: 'failed',
+          error: { kind: 'unverified', status: null, message: `the combined cost pull failed, so cost for ${w.start}..${windowEnd} could not be verified and was not loaded` } };
+        warnings.push(`Cost for ${w.start}..${windowEnd} was not loaded: it could not be checked against the combined cost.`);
+      } else {
+        warnings.push(`Cost for ${w.start}..${windowEnd} was not loaded: the cost pull failed.`);
+      }
+    }
+
+    if (got.analytics_usage && got.analytics_cost_combined && got.actor_usage && got.actor_cost) {
+      const check = reconcileAttribution(
+        { usage: got.analytics_usage, combinedCost: got.analytics_cost_combined },
+        { usage: got.actor_usage, cost: got.actor_cost }, win);
+      checks.push(check);
+      if (check.status === 'mismatch') {
+        warnings.push(`Actor attribution for ${w.start}..${windowEnd} does not reconcile with the primary pull (${check.mismatch_count} mismatches); it is kept as supplementary data only.`);
+      }
+    } else {
+      checks.push(checkNotRun('actor_vs_primary', win, 'a pull it needs failed'));
+    }
+    for (const [adapter] of pulls) if (runAt[adapter]) runs.push(runAt[adapter]!);
   }
 
   const completeThrough = watermarks.length ? watermarks.sort()[0] : null;
-  const usageOk = runs.some((r) => r.adapter === 'analytics_usage' && r.status === 'ok');
-  const costOk = runs.some((r) => r.adapter === 'analytics_cost' && r.status === 'ok');
-  if (usageOk && !costOk) warnings.push('Cost could not be read: consumption has tokens but no reported cost.');
   if (family === 'claude_enterprise') {
     warnings.push('Claude Enterprise: cost covers usage-based plans, or usage credits only on seat-based plans. Seat fees come from invoices.');
   }
 
-  const consumption = mergeUsageAndCost(usage, cost, { family, dataRefreshedAt: completeThrough });
+  const usage = primaryUsageRows(ev.usage, { family, dataRefreshedAt: completeThrough });
+  const costs = primaryCostRows(verifiedCost, { dataRefreshedAt: completeThrough });
+  const attribution = mergeUsageAndCost(ev.actor_usage, ev.actor_cost, { family, dataRefreshedAt: completeThrough });
 
   const activity: ConsumptionRow[] = [];
-  const activityEvidence: Record<string, UserActivityRow[]> = {};
+  const activityEvidence = ev.activity;
   const summaries: Array<{ summary_date: string; metrics: Record<string, unknown> }> = [];
-  const summaryEvidence: unknown[] = [];
+  const summaryEvidence = ev.summaries;
 
   if (family === 'claude_enterprise') {
     // List User Activity: one day per call; data lags about a day.
@@ -285,12 +356,15 @@ export async function syncRange(
     family,
     window_start: start,
     window_end: lastDay,
-    consumption,
+    usage,
+    costs,
+    attribution,
     activity,
     summaries,
+    checks,
     runs,
     complete_through: completeThrough,
-    evidence: { usage, cost, activity: activityEvidence, summaries: summaryEvidence },
+    evidence: ev,
     warnings,
   };
 }

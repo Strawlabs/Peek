@@ -6,7 +6,7 @@
 
 | Org type | Credential the customer creates | Data Peek reads |
 |---|---|---|
-| **Claude Console** (API) | Admin API key (`sk-ant-admin01-…`), expiry ≤ 90 days. An OAuth token with `org:admin` also works. | Daily token usage and reported cost by actor, model, product, workspace and API key |
+| **Claude Console** (API) | Admin API key (`sk-ant-admin01-…`), expiry ≤ 90 days. An OAuth token with `org:admin` also works. | Daily token usage and reported cost by model, product, workspace, API key and service tier, by cost component; actor-level usage as supplementary attribution |
 | **Claude Enterprise** | A key with `read:analytics` only (optionally `read:members`). The primary owner turns on the Analytics API in claude.ai first. | The same usage and cost, plus daily per-user activity and daily seat/active-user summaries |
 
 **Endpoints (all GET):**
@@ -21,22 +21,42 @@
 
 Every request sends `anthropic-version: 2026-10-21`.
 
-**Request shape:** `group_by[] = actor, model, product, workspace_id, api_key_id` (5 is the maximum), with `time_bucket_width = 1d`, in windows of at most 31 days. Ranges start no earlier than 2026-01-01 and no more than 365 days back. One sync covers up to 93 days.
+**Request shape (mapping version 3).** `group_by` allows at most 5 values, not counting `cost_type` and `token_type`. So one pull cannot carry both the person and every pricing dimension. **Decision (2026-12-06): financial accuracy comes first.** Five pulls per window, all with `time_bucket_width = 1d`:
+
+| Pull | Endpoint | `group_by[]` | Role |
+|---|---|---|---|
+| `analytics_usage` | usage | model, product, workspace_id, api_key_id, service_tier | **Primary usage** |
+| `analytics_cost` | cost | the same + cost_type | **Primary cost**, loaded only if it reconciles |
+| `analytics_cost_combined` | cost | model, product, workspace_id, api_key_id, service_tier | Check only: the combined total per group |
+| `actor_usage` | usage | actor, model, product, workspace_id, api_key_id | Supplementary attribution |
+| `actor_cost` | cost | actor, model, product, workspace_id, api_key_id | Supplementary attribution, check only |
+
+Windows are at most 31 days. Ranges start no earlier than 2026-01-01 and no more than 365 days back. One sync covers up to 93 days.
 
 ## How it lands in the ledger
+
+- **Primary financial cells keep every pricing dimension** (PR 1.5, mapping version 3).
+  - A cost cell is (account, day, workspace, API key, model, product, **service tier**, **cost type**), in the currency reported. Batch, priority and standard usage never share a cell.
+  - The primary pull has no person. A usage row's principal is its API key; usage with no API key (signed-in use) has no principal in the ledger.
+- **Two checks run on every sync**, and their results are stored in `reconciliation_check` (append-only), with up to 50 example mismatches:
+  - `cost_type_vs_combined`: the cost components of each primary group add up, **exactly** (integer micro-cents, no floating point), to the combined cost of that group, for both `amount` and `list_amount`. The API reference does not say they do. **If any group differs, that window's cost is not loaded**: the `analytics_cost` run is marked failed (`reconciliation_mismatch`) and the sync shows a warning. If the combined pull fails, the cost is not loaded either (`unverified`).
+  - `actor_vs_primary`: the actor pull adds up to the primary pull on the dimensions both have (day, model, product, workspace, API key), for 7 usage measures and the combined amount. A mismatch is a warning only. Actor rows are never money either way.
+- **Actor attribution is stored apart** in `actor_attribution`: who used which model and product, with the tokens and the amount the actor-grouped pull reported. It is never summed into spend and never a reconciliation cell. Its rows are revised like facts.
+- **Moving from mapping version 2.** Version 2 rows were keyed by actor, version 3 rows by tier, so their keys never match. When a version 3 pull loads usage or cost for an account and day, the current version 2 rows of that day are superseded, so the day is never counted twice. A day the version 3 pull does not return (for example, because its cost was withheld) keeps its version 2 rows.
+- A batch in the version 2 shape (cost inside `consumption` rows) is refused.
 
 - **Usage and cost are stored apart** (Phase 1 W1, PR 1.3; mapping version 2).
   - Tokens from `/usage` land in `consumption` (read through the `usage_fact` view). Cost from `/cost` lands in `cost_fact`. API usage rows never carry money.
   - Every row is keyed to its provider account, scope (the workspace, or the organization when none is reported), principal and model ID (`provider_model`, left unmapped until someone maps it).
   - `cost_fact.amount` is Anthropic's `amount`, which the API documents as post-discount and pre-credit (`reported_basis = contracted`). `list_amount` is the list-price figure. Neither is the bill: **the invoice stays the authority**. On seat-based Enterprise plans, cost covers usage credits only, and Priority Tier commitment fees are not in the data.
-  - Each cost fact carries a `cell_key`: provider, account, day, the grouping it was reported at, and the group's values. `service_tier` and `cost_type` are not requested yet, so they are empty (the API's combined total).
+  - Each cost fact carries a `cell_key`: provider, account, day, the grouping it was reported at, and the group's values, service tier and cost type included.
   - Usage and cost are revised independently. A cost reported without usage creates a cost fact only. A negative amount is stored with `is_usage = false`, so it never enters a reconciliation cell.
 - **Token fields.**
   - `consumed_quantity` = uncached input + output tokens. This is the same basis as the Claude Team spend export, so seat fees split on one unit.
   - Cache reads are kept separately, and cache writes by lifetime (`cache_write_5m_tokens`, `cache_write_1h_tokens`), because they are priced differently. Their total is filled in only when both are reported.
   - A measure that wasn't reported stays `null`, never `0`.
   - The first sync after the PR 1.3 migration records one usage revision per re-pulled row, because the rows now carry the split. Costs are compared as numbers and stay unchanged.
-- **Dimension registry** (PR 1.4). Every field the normaliser reads and every attrs key it writes is registered: `dimension_def` / `measure_def` say what it is, `*_storage` says where it lives in `usage_fact` or `cost_fact`, and `*_mapping` records the API field it comes from (mapping version 2). A Vitest check fails if the normaliser writes an unregistered key. The `attrs_unregistered` view counts keys nobody registered (today, the file pilot's) instead of dropping them.
+- **Dimension registry** (PR 1.4). Every field the normaliser reads and every attrs key it writes is registered: `dimension_def` / `measure_def` say what it is, `*_storage` says where it lives in `usage_fact` or `cost_fact`, and `*_mapping` records the API field it comes from (mapping versions 2 and 3; version 3 adds `service_tier`, `cost_type` and the `anthropic_actor_attribution` source, and drops the actor from the primary pull). A Vitest check fails if the normaliser writes an unregistered key. The `attrs_unregistered` view counts keys nobody registered (today, the file pilot's) instead of dropping them.
 - **Tool mapping.**
   - `messages_api`, batches, managed agents and console map to `api`.
   - chat, cowork, office, chrome, design and Slack map to `claude_app`.
@@ -44,7 +64,7 @@ Every request sends `anthropic-version: 2026-10-21`.
 - **Identities.**
   - Users match people by email.
   - API keys are `api_key`, service accounts `service_account` and federated workloads `workload_identity` principals (the `principal` table; `identity` is a compatibility view). They keep their case and aren't listed as unmatched people.
-- **Source precedence.** An API row supersedes a Claude Team spend-export row for the same vendor, tool, day and person, so tokens are never counted twice.
+- **Source precedence.** An Enterprise activity row supersedes a Claude Team spend-export row for the same vendor, tool, day and person, so a person's tokens are never counted twice. (Before version 3 the analytics row did this; it no longer carries the person.)
 - **Revisions.** Anthropic revises figures for about 7 days after month end.
   - A changed row gets a new revision, and the old one is superseded.
   - Re-syncing identical data reports **unchanged**.
@@ -67,8 +87,37 @@ Every request sends `anthropic-version: 2026-10-21`.
   - 429 and 5xx responses are retried with `retry-after` or exponential backoff.
   - An expired cursor (HTTP 410) restarts pagination from page one.
 
+## Real-organization validation
+
+The two checks are assumptions until they hold on real data. To run them against a real organization (read-only GETs, nothing is written to Peek):
+
+```bash
+ANTHROPIC_ADMIN_KEY=<key> node scripts/validate-anthropic-org.ts --from 2026-11-01 --to 2026-11-30
+```
+
+It probes the organization, makes the five pulls, and prints:
+
+1. whether `cost_type` totals reconcile with the combined total, per window;
+2. whether the actor pull reconciles with the primary pull;
+3. totals by currency, tier and cost component; how much keyless usage the actor pull puts on a named user;
+4. every place the data departs from the documented behaviour (undocumented tier, cost type or actor type, negative or unreadable amounts, a currency other than USD, missing list amounts or workspaces), each with its impact.
+
+The JSON report holds aggregates and provider IDs (workspace, API key, model); no email addresses and never the key. Exit code 0 means both validations passed.
+
+**Status: not yet run on a real organization.** Until it has passed on at least one Console and one Enterprise organization, the normaliser is not final.
+
+## Limitations of actor-level attribution
+
+- **Supplementary, not financial.** Actor rows are never added to spend or compared with an invoice. Their amount is kept only to measure overlap with the primary pull.
+- **No tier or cost component.** The actor pull has no room for `service_tier` or `cost_type` (5 `group_by` values). A person's cost cannot be split into batch and standard, or tokens and web search, from this data.
+- **Signed-in use has no API key.** Console and Claude Code sign-in usage arrives with `api_key_id` null. In the primary pull it has no principal; only the actor pull says whose it is. How much of it the actor pull names is measured by the validation command, not assumed.
+- **Reconciliation is on shared dimensions only.** Day, model, product, workspace and API key. If the totals agree, the actor split is consistent; it does not prove each person's share is right.
+- **Deleted users and other actor types.** Deleted users keep their ID with `actor_deleted`. Service accounts and workload identities are principals of their own kind, not people.
+- **Five pulls per window.** Each sync makes 5 analytics calls per 31-day window (plus pagination), up from 2. The analytics API's rate limit is not documented.
+
 ## Known gaps
 
+- **Priority Tier commitments** contribute zero to `amount` and `list_amount`; the commitment fee comes from the invoice.
 - **No scheduler yet.** Syncs are manual and need the key each time, until encrypted credential storage lands (S6/S7).
 - **Edge-function time limit.** Enterprise activity costs one call per day (about 35 s for a month at the rate limit). Long backfills should move to the ingestion worker.
 - **Not read yet:**
