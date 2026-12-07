@@ -1,11 +1,11 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { ArrowRight, CircleHelp, FileBarChart2, Lightbulb } from 'lucide-react';
+import { ArrowLeft, ArrowRight, CircleHelp, Download, FileBarChart2, Lightbulb, Link2, Mail, Save, ShieldAlert, ShieldCheck } from 'lucide-react';
 import { useAppState } from '../context/StateContext';
 import { supabase } from '../lib/supabase';
 import { formatDate, formatMoney, formatPct } from '../lib/format';
 import {
-  DIMENSIONS, defaultPeriod, headline, monthOptions, monthPeriod, periodLabel, rowLabel, stepText,
-  type Dimension, type FinopsReport, type Step,
+  DIMENSIONS, defaultPeriod, headline, monthOptions, monthPeriod, periodLabel, rowLabel, snapshotIdFromSearch, snapshotIntegrity,
+  snapshotLink, snapshotReport, stepText, type Dimension, type FinopsReport, type SnapshotListItem, type SnapshotView, type Step,
 } from '../lib/finopsReport';
 import { BarList, EmptyState, InlineAlert, LoadingRows, Meter, Metric, PageHeader, Panel, Sparkline, StatusBadge, type Tone } from './ui';
 import { btn, fieldLabel, input, table } from './ui/styles';
@@ -25,8 +25,9 @@ const Code: React.FC<{ text: string }> = ({ text }) => (
 );
 
 export const FinopsReportScreen: React.FC<{ setScreen: (s: string) => void }> = ({ setScreen }) => {
-  const { currentOrganization } = useAppState();
+  const { currentOrganization, currentMemberRole } = useAppState();
   const orgId = currentOrganization.id;
+  const canManage = currentMemberRole === 'owner' || currentMemberRole === 'admin';
   const today = todayUtc();
   const months = useMemo(() => monthOptions(today), [today]);
   const [period, setPeriod] = useState(() => defaultPeriod(today));
@@ -35,6 +36,15 @@ export const FinopsReportScreen: React.FC<{ setScreen: (s: string) => void }> = 
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [dim, setDim] = useState<Dimension>('model');
+
+  // Saved snapshots (W4.5). ?report=<id> opens one; the live report stays a click away.
+  const [snapshotId, setSnapshotId] = useState<string | null>(() => snapshotIdFromSearch(window.location.search));
+  const [snap, setSnap] = useState<SnapshotView | null>(null);
+  const [snapError, setSnapError] = useState<string | null>(null);
+  const [snapshots, setSnapshots] = useState<SnapshotListItem[]>([]);
+  const [listVersion, setListVersion] = useState(0);
+  const [saving, setSaving] = useState(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
 
   useEffect(() => {
     let live = true;
@@ -50,13 +60,60 @@ export const FinopsReportScreen: React.FC<{ setScreen: (s: string) => void }> = 
     return () => { live = false; };
   }, [orgId, period.from, period.to]);
 
-  const r = report;
+  useEffect(() => {
+    let live = true;
+    if (!orgId) return;
+    void (async () => {
+      const { data } = await supabase.rpc('finops_snapshots', { p_org_id: orgId });
+      if (live) setSnapshots((data as SnapshotListItem[] | null) ?? []);
+    })();
+    return () => { live = false; };
+  }, [orgId, listVersion]);
+
+  useEffect(() => {
+    let live = true;
+    if (!orgId || !snapshotId) return;
+    void (async () => {
+      const { data, error: e } = await supabase.rpc('finops_snapshot', { p_org_id: orgId, p_snapshot_id: snapshotId });
+      if (!live) return;
+      setSnapError(e ? (e.code === 'P0002' || e.code === '42501'
+        ? `This saved report is not in ${currentOrganization.name}. If it belongs to another of your organizations, switch to it and open the link again.`
+        : e.message) : null);
+      setSnap(e ? null : (data as SnapshotView));
+    })();
+    return () => { live = false; };
+  }, [orgId, snapshotId, currentOrganization.name]);
+
+  // The address bar follows the open snapshot, so the link can be copied from it.
+  useEffect(() => {
+    const url = new URL(window.location.href);
+    if (snapshotId) url.searchParams.set('report', snapshotId); else url.searchParams.delete('report');
+    window.history.replaceState(window.history.state, '', url.pathname + url.search + url.hash);
+  }, [snapshotId]);
+
+  const openSnapshot = (id: string | null) => { setSnap(null); setSnapError(null); setSnapshotId(id); };
+
+  const save = async () => {
+    setSaving(true);
+    setSaveError(null);
+    const { data, error: e } = await supabase.rpc('finops_snapshot_create', { p_org_id: orgId, p_from: period.from, p_to: period.to });
+    setSaving(false);
+    if (e) { setSaveError(e.message); return; }
+    setListVersion((x) => x + 1);
+    openSnapshot(data as string);
+  };
+
+  const viewing = snapshotId !== null;
+  const r = viewing ? (snap ? snapshotReport(snap) : null) : report;
+  const forPeriod = snapshots.filter((x) => x.period_start === period.from && x.period_end === period.to);
 
   return (
     <div className="space-y-6">
       <PageHeader eyebrow="Verify" title="AI FinOps report"
         description="What your AI usage cost, where it went, how much of it Peek can attribute to an owner, and what to do next. Figures come from the provider's reported cost; billed figures come from reconciled invoices."
-        actions={(
+        actions={viewing ? (
+          <button type="button" className={btn.secondary} onClick={() => openSnapshot(null)}><ArrowLeft aria-hidden className="size-4" /> Live report</button>
+        ) : (
           <div className="flex flex-wrap items-end gap-2">
             {!custom ? (
               <label>
@@ -74,15 +131,31 @@ export const FinopsReportScreen: React.FC<{ setScreen: (s: string) => void }> = 
               </>
             )}
             <button type="button" className={`${btn.ghost} h-9`} onClick={() => setCustom(!custom)}>{custom ? 'Pick a month' : 'Custom dates'}</button>
+            {canManage && (
+              <button type="button" className={btn.primary} disabled={saving || loading || !report || period.to < period.from} onClick={() => { void save(); }}>
+                <Save aria-hidden className="size-4" /> {saving ? 'Saving…' : 'Save snapshot'}
+              </button>
+            )}
           </div>
         )} />
 
-      {period.to < period.from && <InlineAlert tone="warning">The end date is before the start date.</InlineAlert>}
-      {error && <InlineAlert tone="negative" title="Could not build the report">{error}</InlineAlert>}
-      {loading && !r && <LoadingRows rows={6} label="Building the report" />}
+      {saveError && <InlineAlert tone="negative" title="Could not save the snapshot">{saveError}</InlineAlert>}
+      {!viewing && snapshots.length > 0 && (
+        <SavedList items={snapshots} forPeriod={forPeriod.length} onOpen={openSnapshot} />
+      )}
+
+      {viewing && snapError && <InlineAlert tone="negative" title="Could not open the saved report">{snapError}</InlineAlert>}
+      {viewing && !snap && !snapError && <LoadingRows rows={6} label="Opening the saved report" />}
+      {viewing && snap && (
+        <SnapshotBar v={snap} orgName={currentOrganization.name} orgId={orgId} canManage={canManage} onOpen={openSnapshot} />
+      )}
+
+      {!viewing && period.to < period.from && <InlineAlert tone="warning">The end date is before the start date.</InlineAlert>}
+      {!viewing && error && <InlineAlert tone="negative" title="Could not build the report">{error}</InlineAlert>}
+      {!viewing && loading && !r && <LoadingRows rows={6} label="Building the report" />}
 
       {r && (
-        <div className={`space-y-6 ${loading ? 'opacity-60' : ''}`} aria-busy={loading}>
+        <div className={`space-y-6 ${!viewing && loading ? 'opacity-60' : ''}`} aria-busy={!viewing && loading}>
           <section aria-label="Headline" className="rounded-xl border border-outline-variant bg-surface-container-low p-5">
             <p className="text-title-md text-on-surface">{headline(r)}</p>
             <p className="mt-2 text-label-sm text-on-surface-variant">
@@ -104,6 +177,7 @@ export const FinopsReportScreen: React.FC<{ setScreen: (s: string) => void }> = 
               ))}
             </div>
             <Breakdown r={r} dim={dim} />
+            {viewing && snap && dim === 'person' && <SnapshotPeople v={snap} />}
           </Panel>
 
           <div className="grid grid-cols-1 gap-6 xl:grid-cols-2">
@@ -117,10 +191,200 @@ export const FinopsReportScreen: React.FC<{ setScreen: (s: string) => void }> = 
           </div>
         </div>
       )}
-      {!loading && !error && !r && <EmptyState icon={FileBarChart2} title="No report">Pick a period.</EmptyState>}
+      {!viewing && !loading && !error && !r && <EmptyState icon={FileBarChart2} title="No report">Pick a period.</EmptyState>}
     </div>
   );
 };
+
+// ---------------------------------------------------------------------------
+// Saved snapshots
+// ---------------------------------------------------------------------------
+const SavedList: React.FC<{ items: SnapshotListItem[]; forPeriod: number; onOpen: (id: string) => void }> = ({ items, forPeriod, onOpen }) => (
+  <details className="rounded-xl border border-outline-variant px-4 py-3">
+    <summary className="cursor-pointer text-label-md text-on-surface">
+      Saved snapshots ({items.length}){forPeriod ? ` · ${forPeriod} for this period` : ''}
+    </summary>
+    <table className={`${table.root} mt-2`}>
+      <thead className={table.head}><tr>
+        <th className={`${table.th} text-left`}>Period</th><th className={`${table.th} text-left`}>Saved</th>
+        <th className={`${table.th} text-left`}>Epoch</th><th className={table.th}><span className="sr-only">Open</span></th>
+      </tr></thead>
+      <tbody>
+        {items.map((x) => (
+          <tr key={x.id} className={table.row}>
+            <td className={table.td}>{periodLabel(x.period_start, x.period_end)}{x.superseded && <span className="ml-2"><StatusBadge tone="neutral">Superseded</StatusBadge></span>}</td>
+            <td className={`${table.td} text-on-surface-variant`}>{formatDate(x.created_at, true)}</td>
+            <td className={`${table.td} num text-on-surface-variant`}>{x.alloc_epoch ?? '—'}</td>
+            <td className={`${table.td} text-right`}><button type="button" className={`${btn.ghost} h-8 px-2 text-label-md`} onClick={() => onOpen(x.id)}>Open <ArrowRight aria-hidden className="size-3.5" /></button></td>
+          </tr>
+        ))}
+      </tbody>
+    </table>
+  </details>
+);
+
+const SnapshotBar: React.FC<{ v: SnapshotView; orgName: string; orgId: string; canManage: boolean; onOpen: (id: string) => void }> = ({ v, orgName, orgId, canManage, onOpen }) => {
+  const integrity = snapshotIntegrity(v);
+  const [busy, setBusy] = useState(false);
+  const [pdfError, setPdfError] = useState<string | null>(null);
+  const [copied, setCopied] = useState(false);
+  const [sharing, setSharing] = useState(false);
+  const link = snapshotLink(window.location.origin, window.location.pathname, v.id);
+
+  const download = async () => {
+    setBusy(true);
+    setPdfError(null);
+    try {
+      const { pdfModel, renderPdf, pdfFileName } = await import('../lib/finopsPdf');
+      const bytes = await renderPdf(pdfModel(v, orgName), `AI FinOps report: ${periodLabel(v.period_start, v.period_end)}`);
+      const url = URL.createObjectURL(new Blob([bytes as Uint8Array<ArrayBuffer>], { type: 'application/pdf' }));
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = pdfFileName(v);
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } catch {
+      setPdfError('Could not build the PDF.');
+    } finally {
+      setBusy(false);
+    }
+  };
+  const copy = async () => {
+    try { await navigator.clipboard.writeText(link); setCopied(true); setTimeout(() => setCopied(false), 2000); } catch { setCopied(false); }
+  };
+
+  return (
+    <section aria-label="Saved snapshot" className="space-y-3 rounded-xl border border-primary/40 bg-primary/5 p-4">
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div className="min-w-0">
+          <p className="text-label-md text-on-surface">Saved snapshot · {periodLabel(v.period_start, v.period_end)}</p>
+          <p className="text-label-sm text-on-surface-variant">
+            Saved {formatDate(v.created_at, true)} · {v.alloc_epoch ? `allocation epoch ${v.alloc_epoch}` : 'no allocation run'} · these figures do not change
+          </p>
+        </div>
+        <div className="flex flex-wrap gap-2">
+          <button type="button" className={btn.secondary} disabled={busy} onClick={() => { void download(); }}><Download aria-hidden className="size-4" /> {busy ? 'Building…' : 'Download PDF'}</button>
+          <button type="button" className={btn.secondary} onClick={() => { void copy(); }}><Link2 aria-hidden className="size-4" /> {copied ? 'Copied' : 'Copy link'}</button>
+          {canManage && <button type="button" className={btn.secondary} aria-expanded={sharing} onClick={() => setSharing(!sharing)}><Mail aria-hidden className="size-4" /> Email link</button>}
+        </div>
+      </div>
+      <p className={`flex items-start gap-1.5 text-body-sm ${integrity.ok ? 'text-on-surface-variant' : 'text-negative'}`}>
+        {integrity.ok ? <ShieldCheck aria-hidden className="mt-0.5 size-4 shrink-0 text-positive" /> : <ShieldAlert aria-hidden className="mt-0.5 size-4 shrink-0" />}
+        {integrity.text}
+      </p>
+      {v.superseded_by && (
+        <InlineAlert tone="warning">
+          A newer snapshot of this period was saved after this one. This one is kept as it was.{' '}
+          <button type="button" className="underline underline-offset-2" onClick={() => onOpen(v.superseded_by!)}>Open the newer one</button>
+        </InlineAlert>
+      )}
+      {pdfError && <InlineAlert tone="negative">{pdfError}</InlineAlert>}
+      {sharing && <ShareLink orgId={orgId} snapshotId={v.id} link={link} onDone={() => setSharing(false)} />}
+    </section>
+  );
+};
+
+interface Candidate { user_id: string; email: string; role: string }
+interface Outcome { id: string; email: string; status: 'sent' | 'not_sent'; reason: string | null }
+
+const ShareLink: React.FC<{ orgId: string; snapshotId: string; link: string; onDone: () => void }> = ({ orgId, snapshotId, link, onDone }) => {
+  const [people, setPeople] = useState<Candidate[] | null>(null);
+  const [picked, setPicked] = useState<Set<string>>(new Set());
+  const [error, setError] = useState<string | null>(null);
+  const [sending, setSending] = useState(false);
+  const [outcomes, setOutcomes] = useState<Outcome[] | null>(null);
+
+  useEffect(() => {
+    let live = true;
+    void (async () => {
+      const { data, error: e } = await supabase.rpc('report_share_candidates', { p_org_id: orgId });
+      if (!live) return;
+      setError(e ? e.message : null);
+      setPeople((data as Candidate[] | null) ?? []);
+    })();
+    return () => { live = false; };
+  }, [orgId]);
+
+  const send = async () => {
+    setSending(true);
+    setError(null);
+    const { data, error: e } = await supabase.functions.invoke('report-link-email', {
+      body: { org_id: orgId, snapshot_id: snapshotId, recipient_user_ids: [...picked] },
+    });
+    setSending(false);
+    if (e) {
+      let msg = 'Could not share the report.';
+      try { msg = ((await (e as { context?: Response }).context?.json()) as { error?: string })?.error ?? msg; } catch { /* keep the default */ }
+      setError(msg);
+      return;
+    }
+    setOutcomes((data as { deliveries: Outcome[] }).deliveries);
+  };
+
+  const toggle = (id: string) => setPicked((p) => { const n = new Set(p); if (n.has(id)) n.delete(id); else n.add(id); return n; });
+
+  return (
+    <div className="rounded-lg border border-outline-variant bg-surface p-3">
+      <p className="text-label-md text-on-surface">Email a link to members of this organization</p>
+      <p className="text-body-sm text-on-surface-variant">The email holds only the organization, the period and the link. Opening it needs sign-in as a member.</p>
+      {error && <InlineAlert tone="negative" className="mt-2">{error}</InlineAlert>}
+      {outcomes ? (
+        <div className="mt-2 space-y-2">
+          <ul className="space-y-1 text-body-sm">
+            {outcomes.map((o) => (
+              <li key={o.id} className="flex flex-wrap items-center gap-2">
+                <StatusBadge tone={o.status === 'sent' ? 'positive' : 'warning'}>{o.status === 'sent' ? 'Sent' : 'Not sent'}</StatusBadge>
+                <span>{o.email}</span>{o.reason && <span className="text-on-surface-variant">({o.reason})</span>}
+              </li>
+            ))}
+          </ul>
+          {outcomes.some((o) => o.status === 'not_sent') && (
+            <p className="text-body-sm text-on-surface-variant">Not sent: copy the link instead and send it yourself: <code className="break-all font-mono text-[0.9em]">{link}</code></p>
+          )}
+          <button type="button" className={btn.ghost} onClick={onDone}>Done</button>
+        </div>
+      ) : people === null ? <LoadingRows rows={2} label="Loading members" /> : (
+        <fieldset className="mt-2">
+          <legend className="sr-only">Recipients</legend>
+          <ul className="max-h-48 space-y-1 overflow-y-auto">
+            {people.map((p) => (
+              <li key={p.user_id}>
+                <label className="flex items-center gap-2 text-body-sm">
+                  <input type="checkbox" checked={picked.has(p.user_id)} onChange={() => toggle(p.user_id)} />
+                  <span className="text-on-surface">{p.email}</span><span className="text-label-sm text-on-surface-variant">{p.role}</span>
+                </label>
+              </li>
+            ))}
+          </ul>
+          <div className="mt-3 flex gap-2">
+            <button type="button" className={btn.primary} disabled={sending || picked.size === 0 || picked.size > 50} onClick={() => { void send(); }}>
+              {sending ? 'Sending…' : `Send to ${picked.size || ''} ${picked.size === 1 ? 'member' : 'members'}`.replace('  ', ' ')}
+            </button>
+            <button type="button" className={btn.ghost} onClick={onDone}>Cancel</button>
+          </div>
+        </fieldset>
+      )}
+    </div>
+  );
+};
+
+const SnapshotPeople: React.FC<{ v: SnapshotView }> = ({ v }) => (
+  <div className="mt-4 border-t border-outline-variant pt-3">
+    <p className="mb-2 text-label-md text-on-surface-variant">Per-person detail ({formatMoney(v.persons_total, v.currency, 2)} in all)</p>
+    {v.people.length === 0 ? <p className="text-body-sm text-on-surface-variant">No spend was attributed to a person.</p> : (
+      <table className={table.root}>
+        <tbody>
+          {v.people.map((p, i) => (
+            <tr key={p.person_id ?? `erased-${i}`} className={table.row}>
+              <td className={`${table.td} ${p.person_id ? 'text-on-surface' : 'italic text-on-surface-variant'}`}>{p.label}</td>
+              <td className={`${table.td} num text-right`}>{formatMoney(p.amount, v.currency, 2)}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    )}
+  </div>
+);
 
 // ---------------------------------------------------------------------------
 const Summary: React.FC<{ r: FinopsReport; setScreen: (s: string) => void }> = ({ r, setScreen }) => {

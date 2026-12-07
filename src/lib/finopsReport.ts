@@ -175,3 +175,49 @@ export function stepText(s: Step, r: FinopsReport): { title: string; detail?: st
       return { title: 'For agent and run-level visibility: issue one provider key per production agent now', detail: 'Peek attributes them as soon as Agent FinOps is enabled.' };
   }
 }
+
+// ---------------------------------------------------------------------------
+// Saved snapshots (W4.5, v3.2.1 §3.3). The core is finops_report's JSON with
+// the person view reduced to two aggregate lines and the variance owner
+// replaced by has_variance_owner; the person lines and the owners are read
+// live, so an erasure shows here without touching the core.
+// ---------------------------------------------------------------------------
+export interface SnapshotListItem { id: string; period_start: string; period_end: string; created_at: string; alloc_epoch: number | null; superseded: boolean }
+
+export interface SnapshotView {
+  id: string; period_start: string; period_end: string; created_at: string; created_by: string | null;
+  alloc_epoch: number | null; currency: string; persons_total: Money; supersedes_id: string | null; superseded_by: string | null;
+  report: FinopsReport;
+  core_hash: string; core_hash_ok: boolean; person_hash: string | null; person_hash_ok: boolean; persons_total_ok: boolean; erasures: number;
+  people: Array<{ person_id: string | null; label: string; amount: Money }>;
+  variance_owners: Record<string, string>;
+}
+
+/** The snapshot as a report to lay out: the variance owners put back from their live reading. */
+export function snapshotReport(v: SnapshotView): FinopsReport {
+  return {
+    ...v.report,
+    reconciliation: v.report.reconciliation.map((i) => ({ ...i, variance_owner: v.variance_owners[i.invoice_id] ?? null })),
+  };
+}
+
+/** Whether a reader can trust the snapshot as saved. */
+export function snapshotIntegrity(v: SnapshotView): { ok: boolean; text: string } {
+  if (!v.core_hash_ok) return { ok: false, text: 'The saved figures do not match their fingerprint. Do not rely on this snapshot; tell your Peek admin.' };
+  if (!v.person_hash_ok || !v.persons_total_ok) return { ok: false, text: 'The per-person detail does not match its fingerprint. The report figures are intact; tell your Peek admin.' };
+  return { ok: true, text: `Figures verified against their fingerprint (${v.core_hash.slice(0, 12)}…)${v.erasures ? `. ${v.erasures === 1 ? 'One erasure has' : `${v.erasures} erasures have`} been applied to the person detail` : ''}.` };
+}
+
+/** The link to a snapshot, for copying: the app's own address with ?report=. */
+export function snapshotLink(origin: string, pathname: string, id: string): string {
+  const url = new URL(origin + pathname);
+  url.search = '';
+  url.searchParams.set('report', id);
+  return url.toString();
+}
+
+/** The snapshot id in a URL's query, if it looks like one. */
+export function snapshotIdFromSearch(search: string): string | null {
+  const id = new URLSearchParams(search).get('report');
+  return id && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id) ? id.toLowerCase() : null;
+}
