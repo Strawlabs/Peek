@@ -381,7 +381,7 @@ describe('probe and sync against the mock', () => {
 
   it('withholds cost, with evidence, when cost_type components do not add up to the combined cost', async () => {
     const { impl } = mockFetch();
-    const r = await syncRange(client('sk-ant-admin01-demo-console-mismatch', impl), 'anthropic_console', '2026-10-01', '2026-10-31', TODAY);
+    const r = await syncRange(client('sk-ant-admin01-demo-console.fault-mismatch', impl), 'anthropic_console', '2026-10-01', '2026-10-31', TODAY);
     const check = r.checks.find((c) => c.check === 'cost_type_vs_combined')!;
     // The mock adds one cent to one group on each of the 24 days with cost.
     expect(check).toMatchObject({ status: 'mismatch', mismatch_count: 24 });
@@ -397,7 +397,7 @@ describe('probe and sync against the mock', () => {
 
   it('keeps attribution that does not reconcile, but only as a warning, never touching cost', async () => {
     const { impl } = mockFetch();
-    const r = await syncRange(client('sk-ant-admin01-demo-console-actorgap', impl), 'anthropic_console', '2026-10-01', '2026-10-31', TODAY);
+    const r = await syncRange(client('sk-ant-admin01-demo-console.fault-actorgap', impl), 'anthropic_console', '2026-10-01', '2026-10-31', TODAY);
     expect(r.checks.find((c) => c.check === 'cost_type_vs_combined')?.status).toBe('ok');
     const check = r.checks.find((c) => c.check === 'actor_vs_primary')!;
     expect(check.status).toBe('mismatch');
@@ -451,7 +451,7 @@ describe('real-organization validation report', () => {
 
   it('fails validation 1 with the mismatching groups as evidence', async () => {
     const { impl } = mockFetch();
-    const v = await validateOrganization(client('sk-ant-admin01-demo-console-mismatch', impl), '2026-10-01', '2026-10-31', TODAY, NOW);
+    const v = await validateOrganization(client('sk-ant-admin01-demo-console.fault-mismatch', impl), '2026-10-01', '2026-10-31', TODAY, NOW);
     expect(v.validation_1_cost_type_reconciles.verdict).toBe('fail');
     expect(v.validation_1_cost_type_reconciles.windows[0].mismatches.length).toBeGreaterThan(0);
   });
