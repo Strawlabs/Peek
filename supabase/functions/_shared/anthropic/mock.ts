@@ -227,6 +227,29 @@ function activitiesForDay(day: string): Array<Record<string, unknown>> {
   return out;
 }
 
+// Claude Console Admin API listings. The search key is the one with usage;
+// the batch key has none yet (a suggestion before usage), the old key expired.
+const MOCK_WORKSPACES = [
+  { type: 'workspace', id: 'wrkspc_01PLATFORM', name: 'Platform', created_at: '2026-01-05T00:00:00Z', archived_at: null, display_color: '#6C5BB9' },
+  { type: 'workspace', id: 'wrkspc_01RESEARCH', name: 'Research', created_at: '2026-03-01T00:00:00Z', archived_at: null, display_color: '#3A7D5C' },
+  { type: 'workspace', id: 'wrkspc_01OLD', name: 'Old prototypes', created_at: '2026-01-02T00:00:00Z', archived_at: '2026-06-30T00:00:00Z', display_color: '#888888' },
+];
+function mockApiKeys(now: Date) {
+  // The search key expires 10 days from now, so the reminder shows in the demo.
+  const soon = new Date(now.getTime() + 10 * DAY_MS).toISOString().replace(/\.\d{3}Z$/, 'Z');
+  return [
+    { type: 'api_key', id: 'apikey_01SEARCHPLATFORM', name: 'search-prod', partial_key_hint: 'sk-ant-api03-R2D...igAA', status: 'active',
+      created_at: '2026-01-05T00:00:00Z', created_by: { id: 'user_01ADMIN', type: 'user' }, expires_at: soon,
+      scope: { type: 'workspace', workspace_id: 'wrkspc_01PLATFORM' } },
+    { type: 'api_key', id: 'apikey_01BATCHRESEARCH', name: 'research-batch', partial_key_hint: 'sk-ant-api03-K9x...q1BB', status: 'active',
+      created_at: '2026-11-20T00:00:00Z', created_by: { id: 'user_01ADMIN', type: 'user' }, expires_at: null,
+      scope: { type: 'workspace', workspace_id: 'wrkspc_01RESEARCH' } },
+    { type: 'api_key', id: 'apikey_01OLDPROTO', name: 'prototype', partial_key_hint: null, status: 'expired',
+      created_at: '2026-01-02T00:00:00Z', created_by: null, expires_at: '2026-04-01T00:00:00Z',
+      scope: { type: 'workspace', workspace_id: 'wrkspc_01OLD' } },
+  ];
+}
+
 function paginateById<T extends { id?: string; user_id?: string }>(rows: T[], limit: number, afterId: string | undefined): MockResponse {
   const idOf = (r: T) => (r.id ?? r.user_id)!;
   const start = afterId ? rows.findIndex((r) => idOf(r) === afterId) + 1 : 0;
@@ -291,6 +314,16 @@ export function handleMockRequest(urlText: string, headers: Record<string, strin
   const q = parseQuery(url);
   const today = now.toISOString().slice(0, 10);
   const refreshed = new Date(now.getTime() - 3 * 3_600_000).toISOString();
+
+  if (path === '/v1/organizations/api_keys' || path === '/v1/organizations/workspaces') {
+    if (family !== 'console') return error(403, 'permission_error', 'This key cannot manage the organization');
+    const lim = Math.min(Math.max(Number(q.limit ?? 20) || 20, 1), 1000);
+    if (path.endsWith('/workspaces')) {
+      const rows = MOCK_WORKSPACES.filter((w) => q.include_archived === 'true' || !w.archived_at);
+      return paginateById(rows, lim, q.after_id as string | undefined);
+    }
+    return paginateById(mockApiKeys(now), lim, q.after_id as string | undefined);
+  }
 
   const dir = directoryRequest(path, family, q);
   if (dir) return dir;

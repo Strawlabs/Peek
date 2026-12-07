@@ -32,7 +32,12 @@ An exclusive workspace binding covers only the keys the admin confirmed:
 2. The admin picks which keys the binding covers.
 3. `binding_attest(…, p_coverage, p_list_token)` re-computes the list. If it changed since it was shown (a new key was used), attestation is refused and the admin reviews again. Covered keys must come from the list.
 
-The list comes from the keys Peek has seen used (its usage and cost facts), not from a live listing of the workspace's keys at Anthropic; Peek does not pull Anthropic's API-key list yet. A key that has never been used has no cost to attribute. Once it is used, it is not covered, and from that day the workspace binding stops attributing (fail-closed, v3.2.1) until the workspace is attested again with the key listed.
+The list comes from two sources:
+
+- the keys Peek has seen used, from its usage and cost facts;
+- for a Claude Console org, the **active or inactive keys Anthropic lists** in that workspace, even if they have no usage yet (W4.2, below).
+
+A key that is not on the confirmed list makes the workspace binding stop attributing (fail-closed, v3.2.1) from the day it is used, until the workspace is attested again with the key listed.
 
 ## RPCs
 
@@ -88,11 +93,84 @@ A suspect binding is fixed by ending it and attesting a new one (with the new ke
 - **Conflicts are kept** when facts are later revised: they record what was seen.
 - **The checks never fail a sync.** After a sync, an error is logged as a warning and the nightly run covers the window again.
 
+## Key ownership screen and the Anthropic key list (W4.2)
+
+Migration: `20270107000000_admin_key_listing.sql`. Screen: `src/components/BindingsScreen.tsx` (**Data sources → Key ownership**, owners and admins). Rules: `src/lib/bindings.ts`.
+
+### The Anthropic key list
+
+For Claude Console organizations, the probe now also tests two Admin API lists: `admin_api_keys` (`GET /v1/organizations/api_keys`) and `admin_workspaces` (`GET /v1/organizations/workspaces`). The field list was checked against the API reference on 2026-12-07; see `supabase/functions/_shared/anthropic/admin.ts`.
+
+When a list is readable, each analytics sync loads it through `connector_ingest_admin_listing`:
+
+- **Workspaces** become scopes, and get their names and `archived_at`. This works even for a workspace with no usage.
+- **Keys** go into `provider_key_listing` with these fields:
+  - name
+  - `partial_key_hint`
+  - status: active, inactive, archived or expired
+  - workspace
+  - `expires_at`
+  - created at, and created-by type
+
+  Each key gets an `api_key` principal, so it can be bound before it is first used. A key that disappears from the list is kept with `listed = false`.
+- **Runs** are recorded in `sync_run`, so they show on the connection health page.
+- **Failure handling:** a list that can't be read is sent as null and left unchanged. A listing failure never fails the sync.
+
+Nothing in the key list attributes cost. Members can read it; only the RPC writes it. Every load is audited as `connector.listing_loaded`.
+
+### Suggestions (`binding_suggestions`)
+
+`binding_suggestions` returns one row per key and per workspace Peek knows about. Each row has:
+
+- spend over the last 90 days, and the last day seen
+- for keys, the status and expiry Anthropic reports
+- the live bindings on the key or workspace
+- for keys, `covered_by`: the live exclusive workspace bindings whose confirmed list includes the key
+
+The screen sorts keys by spend and labels each as:
+
+- **Suggested:** spend and no binding, or an active key listed by Anthropic
+- **Bound**
+- **Covered by workspace**
+- **Suspect**
+- **No recent spend**
+
+### Banners and reminders
+
+- **Suspect.** A banner lists every suspect binding with the reasons, taken from `binding_conflict` over the last 45 days, and how many days were affected. Each has two actions:
+  - **End it:** stops the binding from `suspect_since`. A binding that became suspect on its first day is revoked instead.
+  - **Bind again:** opens the form for the same key or workspace.
+- **Reminders** cover anything due within 14 days:
+  - a live binding that is about to end;
+  - a bound or covered key that Anthropic says is about to expire;
+  - a bound or covered key that is already archived, expired or inactive at Anthropic.
+
+  For a covered key, the reminder says the replacement must be added to the workspace's confirmed list.
+
+### The form
+
+The form takes:
+
+- the owner: an application or a person (an application can be added inline)
+- the mode
+- the first and last day, defaulting to today and the org maximum
+- an optional note, stored as evidence
+
+For an exclusive workspace binding, the form also lists the candidate keys with their names and hints. The admin ticks the covered keys and confirms them. If a key was used since the list was shown, the database refuses the attestation (40001) and the form reloads the list.
+
+**Ending a binding:** you can end it from a day on (the days before keep their attribution), or revoke it for every day. Both need a reason.
+
+### Limits
+
+- Reminders are shown on the screen only. They are not emailed or raised as `ingest_alert`.
+- A key at the provider is never marked suspect automatically. "Archived or expired at Anthropic" is a reminder, not the B5 lifecycle.
+- Key and workspace lists exist for Claude Console only. Claude Enterprise keys and workspaces come from usage alone.
+- Existing connections pick up the two listings after their next **Test connection**, because the probe records what a key can read.
+
 ## Not yet
 
-- Using bindings in allocation, and the conservation check per run, cell and target type (W3.3–3.4).
-- B5 lifecycle (a key revoked at the provider) and expiry reminders (B6): they need the provider key listing.
-- Screens to manage applications and bindings, with conflict and suspect banners (W4.2).
+- B5 lifecycle: marking a binding suspect when its key is revoked at the provider.
+- Emailed reminders.
 
 ## Tests
 

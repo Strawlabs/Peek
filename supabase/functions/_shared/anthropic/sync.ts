@@ -29,6 +29,7 @@ import {
   type UserActivityRow,
 } from './normalize.ts';
 import { probeMembers } from './directory.ts';
+import { probeAdminListing } from './admin.ts';
 
 export const EARLIEST_DATE = '2026-01-01';
 export const MAX_SPAN_DAYS = 31;
@@ -40,7 +41,8 @@ export const MAX_SYNC_DAYS = 93;
 export type AdapterId =
   | 'analytics_usage' | 'analytics_cost' | 'analytics_cost_combined' | 'actor_usage' | 'actor_cost'
   | 'enterprise_activity' | 'enterprise_summaries' | 'organization_info'
-  | 'directory_members' | 'directory_groups' | 'directory_group_members' | 'compliance_organizations' | 'compliance_activities';
+  | 'directory_members' | 'directory_groups' | 'directory_group_members' | 'compliance_organizations' | 'compliance_activities'
+  | 'admin_api_keys' | 'admin_workspaces';
 export type CapabilityStatus = 'ok' | 'forbidden' | 'not_available' | 'unauthorized' | 'hipaa_unsupported' | 'error';
 
 export interface Capability {
@@ -146,6 +148,9 @@ export async function probe(client: AnthropicAdminClient, today: string): Promis
     // Members (read:members) attribute usage to teams; optional, so a 403 only limits.
     caps.push(await probeMembers(client));
   }
+
+  // Claude Console: API keys and workspaces, to suggest bindings and remind before keys expire.
+  if (family === 'anthropic_console') caps.push(...await probeAdminListing(client));
 
   let organization = { id: null as string | null, name: null as string | null };
   try {
