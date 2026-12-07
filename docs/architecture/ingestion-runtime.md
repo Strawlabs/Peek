@@ -145,12 +145,28 @@ History windows that have aged past what Anthropic keeps are trimmed, or skipped
 - `supabase/tests/database/ingestion_runtime.test.sql` covers planner, slots, controls, expiry, leases and grants.
 - `supabase/tests/database/ingestion_worker.test.sql` logs in as the real worker role over `dblink` and covers leasing, task context, outcomes and pausing. It commits a small fixture and deletes it again, and needs the local worker password from `supabase/seed.sql`.
 
-## Limits and open items
+## Deployment on Google Cloud (W2.5)
+
+`deploy/gcp/` holds the runbook (`README.md`) and two scripts that print their plan unless `APPLY=1` is set.
+
+- `provision.sh` creates:
+  - KMS: `credential-kek` (RSA-OAEP-3072, HSM) and `evidence-cmek`;
+  - the worker's service account, allowed to decrypt with `credential-kek`, create evidence objects and read its database secret, and nothing else;
+  - the evidence bucket (CMEK, no public access);
+  - a VPC with a /26 subnet, a reserved IP, and Cloud NAT using only that IP;
+  - an Artifact Registry repository and the database-URL secret.
+- `deploy-worker.sh` builds the image and deploys a Cloud Run service:
+  - one instance, CPU always on, internal ingress;
+  - Direct VPC egress for all traffic, so Anthropic sees one static IP.
+- The worker reaches Supabase through the Supavisor session pooler (IPv4), as `peek_ingest_worker`. Its password is set on the hosted project, never in migrations.
+
+
 
 - **SSO-only users** can't confirm a password. They need to sign out and back in before storing a key.
-- **Production KMS key.** Create it with `RSA_DECRYPT_OAEP_3072_SHA256`. Set its public PEM and `kek_ref` as edge-function secrets (`PEEK_CREDENTIAL_PUBLIC_KEY`, `PEEK_CREDENTIAL_KEK_REF`), and grant `useToDecrypt` only to the worker's service account. See the deployment section.
+- **Production KMS key.** Create it with `RSA_DECRYPT_OAEP_3072_SHA256`. Set its public PEM and `kek_ref` as edge-function secrets (`PEEK_CREDENTIAL_PUBLIC_KEY`, `PEEK_CREDENTIAL_KEK_REF`), and grant `useToDecrypt` only to the worker's service account. `deploy/gcp/provision.sh` does this.
 - **Key expiry is entered by the customer.** Peek doesn't yet read `expires_at` from the provider.
 - **Alerts are in-app only.** Email delivery waits for the email-provider decision.
 - **Plan deviations.**
   - The queue is a table with `SKIP LOCKED`, not `pgmq`, for the reasons above.
   - Local development uses a local RSA key pair instead of Supabase Vault.
+- **Not yet applied to a real Google Cloud project.** The scripts were checked against `gcloud` 589 and dry-run. The image was built for linux/amd64 and run against local Supabase. Still unverified until the first deploy: the KMS and Cloud Storage calls against real Google Cloud, and the pooler login.

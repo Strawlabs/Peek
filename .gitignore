@@ -72,3 +72,6 @@ credentials.*
 
 # Ingestion worker local evidence
 services/ingestion-worker/.evidence/
+
+# GCP provisioning outputs (public key, not secret, but environment-specific)
+deploy/gcp/out/
