@@ -41,6 +41,20 @@ Members read both tables. Writes go only through the functions below; no client 
 5. **`financial_view(org, invoice, dimension, [gross|net])`** (members): the reconciled view of one invoice. It refuses an invoice that isn't reconciled or is stale.
 6. **`operational_view(org, from, to, dimension)`** (members): reported usage as allocated now, per provider account and currency.
 
+### The review screen (W4.3)
+
+**Data sources → Invoices and contract** (`src/components/ReconciliationScreen.tsx`, owners and admins) runs the flow above. The database decides every rule; the screen shows what it decided.
+
+- The invoice list shows each invoice's `reconciliation_status` badge.
+- **Not linked:** the admin picks a provider account and calls `billing_account_link`.
+  - From W4.3 (`20270108000000_recon_link_check.sql`), the account must belong to the invoice's vendor: its party is the invoice issuer, or the provider of one of the billing account's lines (a reseller's invoice). Before, any provider account of the org was accepted, so an OpenAI invoice could be reconciled against Anthropic usage.
+- **Propose adjustments** calls `reconcile_propose`. It is never automatic (see below), so the button is the primary action while lines are unproposed or changed.
+- Each invoice line shows its state (`lineStates` in `src/lib/reconciliation.ts`): usage, not proposed, proposed, confirmed, or changed since confirmation.
+  - A proposed line has a category select and a treatment select limited to what `recon_treatment_ok` allows (`ALLOWED`). **Confirm** sends the suggestion as is, or the reclassification.
+- **The equation** shows invoice total, reported usage (and its basis), confirmed adjustments, the unexplained variance and the tolerance, from `reconciliation_status.current`.
+- **Close** (`reconcile_close`) appears when the status is `ready` or `stale`. A variance owner is required when |variance| > tolerance (`needsOwner`). A stale invoice closes again as a restated revision.
+- After an invoice upload, **Upload files** links to this screen.
+
 ## The equation (v3.1 §2.4)
 
 Per invoice (one provider account, one currency):
@@ -133,14 +147,15 @@ Rows per dimension. Σ of every row except `excluded` is AI spend excluding reco
 
 ## Not yet
 
-- **The review screen** (confirm proposals, set the variance owner): W4.3. Today these are RPCs.
 - **Monthly close producing a `report_snapshot`:**
   - §2.6 says a month closes when its invoice is reconciled. The reconciliation row (and its restatements) is that event.
   - The snapshot itself belongs to the W4.4 report.
 - **Reconciliation needs a provider account.**
   - An invoice with no connected provider account can't be reconciled here; seat-only ChatGPT Business is one example.
   - Those invoices stay on the S3 path (`build_pilot_report`).
-- **Proposals are not automatic.** Uploading an invoice doesn't call `reconcile_propose`; the W4.3 screen will.
+- **Proposals are not automatic.** Uploading an invoice doesn't call `reconcile_propose`; the admin presses **Propose adjustments** on the review screen.
+- **The review screen doesn't show the financial view** (`financial_view`, gross or net) or the operational view. Spend verification and the W4.4 report are where those figures are read.
+- **Only Anthropic accounts can be linked**, because Peek connects only to Anthropic today. Other vendors' invoices stay `not_linked` (the demo's OpenAI invoice is one).
 - **Not handled by the reconciler:**
   - `revision` (re-sync, then re-allocate) and `fx` lines are never proposed. Both categories exist and can be confirmed.
   - Usage facts in a currency other than the invoice's are counted (`other_currency_facts`) but not converted.
@@ -164,3 +179,5 @@ Rows per dimension. Σ of every row except `excluded` is AI spend excluding reco
   - the operational view;
   - the split helper.
 - `src/test/pilot/pilotImport.test.ts`: the adapter keeps `charge_type`.
+- `supabase/tests/database/recon_link_check.test.sql` (7): a provider account of another vendor is refused; direct and reseller invoices link; only accepted links are audited; analysts can't link.
+- `src/test/reconciliationUi.test.ts` (9): line states, the owner rule, the allowed treatments, and the contract form's payload, mapping and price history.

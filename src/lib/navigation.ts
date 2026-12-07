@@ -1,7 +1,7 @@
 import type { LucideIcon } from 'lucide-react';
 import {
   LayoutDashboard, FileCheck2, Gauge, Upload, Plug, Link2, ChartColumn, Coins, Sparkles, FileText,
-  ShieldCheck, Boxes, Puzzle, SquareTerminal, Users, Building2, Settings,
+  ShieldCheck, Scale, Boxes, Puzzle, SquareTerminal, Users, Building2, Settings,
 } from 'lucide-react';
 import { canAdminister, type MemberRole } from './security';
 
@@ -28,6 +28,7 @@ export function getNavGroups(userRole: string, memberRole: MemberRole | null | u
         { id: 'pilot-import', name: 'Upload files', icon: Upload, keywords: 'import upload invoices seats csv xlsx exports pilot' },
         { id: 'anthropic-connect', name: 'Anthropic', icon: Plug, keywords: 'connect claude console enterprise api key sync usage' },
         { id: 'bindings', name: 'Key ownership', icon: Link2, keywords: 'bindings bind keys workspaces applications owners attribution attest' },
+        { id: 'reconciliation', name: 'Invoices and contract', icon: Scale, keywords: 'reconcile reconciliation invoice adjustments credits tax variance contract order form seats discount commitment' },
       ],
     }] : []),
     {
