@@ -2,7 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { useAppState } from '../context/StateContext';
 import { supabase } from '../lib/supabase';
 import type { LucideIcon } from 'lucide-react';
-import { Activity, BellRing, Eye, History, KeyRound, ListChecks, Lock, Pause, Play, Plug, Receipt, RefreshCw, ShieldCheck, Unplug } from 'lucide-react';
+import { Activity, BellRing, Check, ChevronRight, Eye, History, KeyRound, ListChecks, Lock, Pause, Play, Plug, Receipt, RefreshCw, ShieldCheck, Stethoscope, Unplug, X } from 'lucide-react';
 import { formatDate, formatPeriod } from '../lib/format';
 import { EmptyState, InlineAlert, PageHeader, Panel, StatusBadge, type Tone } from './ui';
 import { btn, fieldLabel, input, table } from './ui/styles';
@@ -12,6 +12,10 @@ import {
   alertBadge, keyExpired, TASK_KIND, TASK_STATUS, hasOpenTasks, historyLabel, historyProgress, scheduleSummary, syncNowWindow,
   type IngestAlertRow, type IngestTaskRow, type PausedReason, type ScheduleState,
 } from '../lib/ingestSchedule';
+import {
+  ADAPTER_STATE, EXPIRY_WARN_DAYS, adapterHealth, connectSteps, connectorHealth, daysUntil,
+  type Capability, type ConnectStep, type HealthRun,
+} from '../lib/connectorHealth';
 
 // Connect a Claude Console or Claude Enterprise organization and sync its
 // usage and cost through the anthropic-sync edge function. An Enterprise
@@ -25,8 +29,6 @@ import {
 // under a Cloud KMS key that only the ingestion worker can use) so Peek can
 // refresh on a schedule. Storing needs a sign-in in the last 5 minutes.
 
-type CapabilityStatus = 'ok' | 'forbidden' | 'not_available' | 'unauthorized' | 'hipaa_unsupported' | 'error';
-interface Capability { adapter: string; status: CapabilityStatus; http_status: number | null; note: string | null }
 interface AdapterRun {
   adapter: string; window_start: string; window_end: string; status: string;
   pages: number; rows_read: number; data_refreshed_at: string | null;
@@ -67,7 +69,7 @@ interface ConnectorRow {
   schedule_state: ScheduleState; schedule_paused_reason: PausedReason | null; next_run_at: string | null;
 }
 interface SyncRunRow {
-  id: string; adapter: string; window_start: string; window_end: string; status: string; rows_read: number; created_at: string;
+  id: string; connector_id: string; adapter: string; window_start: string; window_end: string; status: string; rows_read: number; created_at: string;
 }
 
 const ADAPTER_LABELS: Record<string, string> = {
@@ -157,6 +159,11 @@ export const AnthropicConnectScreen: React.FC<{ setScreen: (screen: string) => v
   const [pollTick, setPollTick] = useState(0);
   const [scheduleBusy, setScheduleBusy] = useState<string | null>(null);
   const [scheduleMsg, setScheduleMsg] = useState<{ connectorId: string; text: string; tone: Tone } | null>(null);
+  // The connection the health panel shows; after "Keep connected" it follows the stored one.
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [healthRuns, setHealthRuns] = useState<HealthRun[]>([]);
+  // The connection stored by this page's connect flow, followed through history loading.
+  const [flowId, setFlowId] = useState<string | null>(null);
   const setup = useSetupProgress(orgId, version);
 
   // Default the sync window to the loaded invoices' period until the user edits the dates.
@@ -181,7 +188,7 @@ export const AnthropicConnectScreen: React.FC<{ setScreen: (screen: string) => v
           .select('id, name, family, key_fingerprint, status, last_probe_at, last_sync_at, complete_through, capabilities, credential_status, credential_version, credential_stored_at, credential_expires_at, schedule_state, schedule_paused_reason, next_run_at')
           .eq('org_id', orgId).eq('provider', 'anthropic').order('created_at'),
         supabase.from('sync_run')
-          .select('id, adapter, window_start, window_end, status, rows_read, created_at')
+          .select('id, connector_id, adapter, window_start, window_end, status, rows_read, created_at')
           .eq('org_id', orgId).order('created_at', { ascending: false }).limit(12),
         supabase.from('ingest_task')
           .select('id, connector_id, kind, status, window_start, window_end, attempts, max_attempts, run_after, finished_at, created_at, last_error')
@@ -202,6 +209,19 @@ export const AnthropicConnectScreen: React.FC<{ setScreen: (screen: string) => v
         setHistory((h.data ?? []) as IngestTaskRow[]);
         setAlerts((a.data ?? []) as IngestAlertRow[]);
       });
+    }
+    return () => { live = false; };
+  }, [orgId, version, pollTick]);
+
+  const selected = connectors.find((c) => c.id === selectedId) ?? connectors[0] ?? null;
+  // Recent runs of every connection, so each one's verdict sees its own failures.
+  useEffect(() => {
+    let live = true;
+    if (orgId) {
+      void supabase.from('sync_run')
+        .select('connector_id, adapter, status, window_start, window_end, rows_read, data_refreshed_at, created_at, error')
+        .eq('org_id', orgId).order('created_at', { ascending: false }).limit(500)
+        .then(({ data }) => { if (live) setHealthRuns((data ?? []) as HealthRun[]); });
     }
     return () => { live = false; };
   }, [orgId, version, pollTick]);
@@ -276,6 +296,7 @@ export const AnthropicConnectScreen: React.FC<{ setScreen: (screen: string) => v
     if (!data.error) {
       setSecret('');
       setReplaceId(null);
+      if (typeof data.connector_id === 'string') { setSelectedId(data.connector_id); setFlowId(data.connector_id); }
     }
     setVersion((v) => v + 1);
   };
@@ -310,6 +331,18 @@ export const AnthropicConnectScreen: React.FC<{ setScreen: (screen: string) => v
   // An Enterprise sync also returns the members load; show its counts too.
   const summary: Record<string, unknown> = { ...(r ?? {}), ...((r?.directory as Record<string, unknown> | null) ?? {}) };
   const status = (s: string) => STATUS_LABELS[s] ?? { text: s, tone: 'neutral' as Tone };
+  const label = (a: string) => ADAPTER_LABELS[a] ?? a;
+
+  // The connect flow: shown while connecting (no connection yet, a key typed, or one just stored).
+  const flowConnector = replaceId ? null : connectors.find((c) => c.id === flowId) ?? null;
+  const probeState = result?.action === 'probe' ? (failed ? 'failed' : 'ok') : 'none';
+  const steps = connectSteps({
+    hasSecret: !!secret.trim(), probe: probeState, stored: flowConnector,
+    history: flowConnector ? historyProgress(history, flowConnector.id) : null,
+  });
+  const showSteps = connectors.length === 0 || !!secret.trim() || !!flowConnector;
+  // A tested key can be kept without typing it again.
+  const canKeepTested = result?.action === 'probe' && !failed && !!secret.trim() && !replaceId;
 
   return (
     <div className="space-y-6">
@@ -320,6 +353,8 @@ export const AnthropicConnectScreen: React.FC<{ setScreen: (screen: string) => v
       />
 
       {!setup.loading && <SetupChecklist {...setup} setScreen={setScreen} currentScreen="anthropic-connect" />}
+
+      {showSteps && <ConnectStepper steps={steps} />}
 
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-5">
         <Panel className="lg:col-span-3" title="Credential"
@@ -351,7 +386,12 @@ export const AnthropicConnectScreen: React.FC<{ setScreen: (screen: string) => v
                 <span className={fieldLabel}>Key or token</span>
                 <span className="relative block">
                   <KeyRound aria-hidden className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-outline" />
-                  <input type="password" value={secret} onChange={(e) => setSecret(e.target.value)} autoComplete="off" spellCheck={false}
+                  <input type="password" value={secret} onChange={(e) => {
+                      setSecret(e.target.value);
+                      // A new key starts the flow again; a changed key invalidates its test.
+                      if (e.target.value) setFlowId(null);
+                      if (result?.action === 'probe') setResult(null);
+                    }} autoComplete="off" spellCheck={false}
                     placeholder={credType === 'api_key' ? 'sk-ant-…' : 'OAuth bearer token'}
                     className={`${input} pl-9 font-mono`} />
                 </span>
@@ -462,6 +502,15 @@ export const AnthropicConnectScreen: React.FC<{ setScreen: (screen: string) => v
           >
             <div className="space-y-4">
               {r.fingerprint && <p className="text-body-sm text-on-surface-variant">Key fingerprint <span className="font-mono text-on-surface">{r.fingerprint}</span></p>}
+              {canKeepTested && (
+                <div className="flex flex-wrap items-center gap-3 rounded-lg bg-surface-container-high/50 p-3">
+                  <p className="min-w-56 flex-1 text-body-sm text-on-surface">Anthropic accepted the key. Keep it connected so Peek loads your history and refreshes on a schedule; you won't need to paste it again.</p>
+                  <button type="button" onClick={() => void store()} disabled={!!busy || !orgId} className={btn.primary}>
+                    {busy === 'store' ? <RefreshCw aria-hidden className="size-4 animate-spin" /> : <ShieldCheck aria-hidden className="size-4" />}
+                    {busy === 'store' ? 'Storing…' : 'Keep connected'}
+                  </button>
+                </div>
+              )}
               {r.error && (
                 <InlineAlert tone="negative" title={r.error}>
                   {r.detail && <>Anthropic said: {r.detail}</>}
@@ -572,84 +621,153 @@ export const AnthropicConnectScreen: React.FC<{ setScreen: (screen: string) => v
           {connectors.length === 0 ? (
             <EmptyState compact icon={Plug} title="No Anthropic organization connected yet">Test a key above to add one.</EmptyState>
           ) : (
-            <ul className="divide-y divide-outline-variant">
-              {connectors.map((c) => (
-                <li key={c.id} className="space-y-1 py-3 first:pt-0 last:pb-0 text-body-sm">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="font-medium text-on-surface">{c.name}</span>
-                    <StatusBadge tone={status(c.status).tone}>{status(c.status).text}</StatusBadge>
-                  </div>
-                  <div className="text-label-sm text-on-surface-variant">
-                    {FAMILY_LABELS[c.family] ?? c.family} · <span className="font-mono">{c.key_fingerprint}</span>
-                  </div>
-                  <div className="text-label-sm text-on-surface-variant">
-                    Last sync {fmtTime(c.last_sync_at)} · complete through {fmtTime(c.complete_through)}
-                  </div>
-                  <ScheduleBlock c={c} tasks={tasks} history={history} busy={scheduleBusy === c.id}
-                    // "Queued" is only true until the work is done; errors stay until the next action.
-                    msg={scheduleMsg?.connectorId === c.id && (scheduleMsg.tone !== 'positive' || polling) ? scheduleMsg : null}
-                    onSync={() => void requestSync(c)} onPause={() => void setSchedule(c, false)} onResume={() => void setSchedule(c, true)} />
-                  <div className="flex flex-wrap items-center gap-2 pt-1">
-                    {c.credential_status === 'stored' ? (
-                      <StatusBadge tone={keyExpired(c.credential_expires_at) ? 'negative' : 'positive'} title={`Stored ${fmtTime(c.credential_stored_at)}`}>
-                        {`Key stored · v${c.credential_version}${c.credential_expires_at
-                          ? ` · ${keyExpired(c.credential_expires_at) ? 'expired' : 'expires'} ${formatDate(c.credential_expires_at)}` : ''}`}
-                      </StatusBadge>
-                    ) : c.credential_status === 'revoked' ? (
-                      <StatusBadge tone="neutral">Key destroyed</StatusBadge>
-                    ) : (
-                      <StatusBadge tone="neutral">Key used per session</StatusBadge>
-                    )}
-                    <span className="ml-auto flex gap-1">
-                      <button type="button" className={`${btn.ghost} h-7 px-2 text-label-sm`}
-                        onClick={() => { setReplaceId(c.id); setKind(c.family === 'claude_compliance' ? 'compliance' : 'analytics'); setResult(null); }}>
-                        {c.credential_status === 'stored' ? 'Replace key' : 'Keep connected'}
-                      </button>
-                      {c.credential_status === 'stored' && (confirmRevoke === c.id ? (
-                        <>
-                          <button type="button" className={`${btn.ghost} h-7 px-2 text-label-sm text-negative`} disabled={revoking === c.id}
-                            onClick={() => void revoke(c.id)}>{revoking === c.id ? 'Disconnecting…' : 'Destroy key'}</button>
-                          <button type="button" className={`${btn.ghost} h-7 px-2 text-label-sm`} onClick={() => setConfirmRevoke(null)}>Cancel</button>
-                        </>
-                      ) : (
-                        <button type="button" className={`${btn.ghost} h-7 px-2 text-label-sm`} onClick={() => setConfirmRevoke(c.id)}>
-                          <Unplug aria-hidden className="size-3.5" /> Disconnect
-                        </button>
-                      ))}
-                    </span>
-                  </div>
-                </li>
-              ))}
+            <ul className="-mx-2 space-y-1" aria-label="Connections">
+              {connectors.map((c) => {
+                const v = connectorHealth(c, history.concat(tasks), alerts, healthRuns, new Date(), label);
+                const active = c.id === selected?.id;
+                return (
+                  <li key={c.id}>
+                    <button type="button" onClick={() => setSelectedId(c.id)} aria-current={active ? 'true' : undefined}
+                      className={`flex w-full items-center gap-3 rounded-lg px-2 py-2.5 text-left text-body-sm transition-colors ${active ? 'bg-surface-container-high' : 'hover:bg-surface-container-high/60'}`}>
+                      <span className="min-w-0 flex-1">
+                        <span className="block truncate font-medium text-on-surface">{c.name}</span>
+                        <span className="block truncate text-label-sm text-on-surface-variant">
+                          {FAMILY_LABELS[c.family] ?? c.family} · <span className="font-mono">{c.key_fingerprint}</span>
+                        </span>
+                      </span>
+                      <StatusBadge tone={v.tone}>{v.label}</StatusBadge>
+                      <ChevronRight aria-hidden className="size-4 shrink-0 text-outline" />
+                    </button>
+                  </li>
+                );
+              })}
             </ul>
           )}
         </Panel>
 
-        <Panel className="lg:col-span-3" title="Recent sync runs">
-          {runs.length === 0 ? (
-            <EmptyState compact icon={History} title="No syncs yet" />
-          ) : (
-            <div className="-mx-5 overflow-x-auto px-5">
-              <table className={`${table.root} min-w-[30rem]`}>
-                <thead className={table.head}>
-                  <tr><th className={`${table.th} text-left`}>Data</th><th className={`${table.th} text-left`}>Window</th><th className={`${table.th} text-right`}>Rows</th><th className={`${table.th} text-right`}>Status</th></tr>
-                </thead>
-                <tbody>
-                  {runs.map((s) => (
-                    <tr key={s.id} className={table.row}>
-                      <td className={`${table.td} text-on-surface`}>{ADAPTER_LABELS[s.adapter] ?? s.adapter}</td>
-                      <td className={`${table.td} num text-label-sm text-on-surface-variant`}>{s.window_start} → {s.window_end}</td>
-                      <td className={`${table.td} num text-right text-on-surface`}>{s.rows_read}</td>
-                      <td className={`${table.td} text-right`}>
-                        {s.status === 'ok' ? <StatusBadge tone="positive">OK</StatusBadge> : <StatusBadge tone={status(s.status).tone}>{status(s.status).text}</StatusBadge>}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          )}
+        <Panel className="lg:col-span-3" title="Connection health"
+          description={selected ? `${selected.name} · ${FAMILY_LABELS[selected.family] ?? selected.family}` : undefined}>
+          {!selected ? (
+            <EmptyState compact icon={Stethoscope} title="Nothing to check yet">Each connection's access, freshness and key show here once connected.</EmptyState>
+          ) : (() => {
+            const c = selected;
+            const v = connectorHealth(c, history.concat(tasks), alerts, healthRuns, new Date(), label);
+            const adapters = adapterHealth(c, healthRuns);
+            const left = c.credential_expires_at ? daysUntil(c.credential_expires_at) : null;
+            return (
+              <div className="space-y-4">
+                <div className="flex flex-wrap items-center gap-2">
+                  <StatusBadge tone={v.tone}>{v.label}</StatusBadge>
+                  <span className="text-label-sm text-on-surface-variant">Last test {fmtTime(c.last_probe_at)} · last sync {fmtTime(c.last_sync_at)} · complete through {fmtTime(c.complete_through)}</span>
+                </div>
+                {v.reasons.length > 0 && (
+                  <ul className="space-y-1 text-body-sm text-on-surface" aria-label="What needs attention">
+                    {v.reasons.map((x, i) => <li key={i} className="flex items-start gap-2"><BellRing aria-hidden className="mt-0.5 size-3.5 shrink-0 text-on-surface-variant" />{x}</li>)}
+                  </ul>
+                )}
+
+                <ScheduleBlock c={c} tasks={tasks} history={history} busy={scheduleBusy === c.id}
+                  // "Queued" is only true until the work is done; errors stay until the next action.
+                  msg={scheduleMsg?.connectorId === c.id && (scheduleMsg.tone !== 'positive' || polling) ? scheduleMsg : null}
+                  onSync={() => void requestSync(c)} onPause={() => void setSchedule(c, false)} onResume={() => void setSchedule(c, true)} />
+
+                <div className="flex flex-wrap items-center gap-2 rounded-lg border border-outline-variant px-3 py-2">
+                  <KeyRound aria-hidden className="size-4 text-on-surface-variant" />
+                  {c.credential_status === 'stored' ? (
+                    <StatusBadge tone={keyExpired(c.credential_expires_at) ? 'negative' : left !== null && left < EXPIRY_WARN_DAYS ? 'warning' : 'positive'}
+                      title={`Stored ${fmtTime(c.credential_stored_at)}`}>
+                      {`Key stored · v${c.credential_version}${c.credential_expires_at
+                        ? ` · ${keyExpired(c.credential_expires_at) ? 'expired' : 'expires'} ${formatDate(c.credential_expires_at)}` : ' · no expiry recorded'}`}
+                    </StatusBadge>
+                  ) : c.credential_status === 'revoked' ? (
+                    <StatusBadge tone="neutral">Key destroyed</StatusBadge>
+                  ) : (
+                    <StatusBadge tone="neutral">Key used per session</StatusBadge>
+                  )}
+                  <span className="ml-auto flex gap-1">
+                    <button type="button" className={`${btn.ghost} h-7 px-2 text-label-sm`}
+                      onClick={() => { setReplaceId(c.id); setKind(c.family === 'claude_compliance' ? 'compliance' : 'analytics'); setResult(null); window.scrollTo({ top: 0, behavior: 'smooth' }); }}>
+                      {c.credential_status === 'stored' ? 'Rotate key' : 'Keep connected'}
+                    </button>
+                    {c.credential_status === 'stored' && (confirmRevoke === c.id ? (
+                      <>
+                        <button type="button" className={`${btn.ghost} h-7 px-2 text-label-sm text-negative`} disabled={revoking === c.id}
+                          onClick={() => void revoke(c.id)}>{revoking === c.id ? 'Disconnecting…' : 'Destroy key'}</button>
+                        <button type="button" className={`${btn.ghost} h-7 px-2 text-label-sm`} onClick={() => setConfirmRevoke(null)}>Cancel</button>
+                      </>
+                    ) : (
+                      <button type="button" className={`${btn.ghost} h-7 px-2 text-label-sm`} onClick={() => setConfirmRevoke(c.id)}>
+                        <Unplug aria-hidden className="size-3.5" /> Disconnect
+                      </button>
+                    ))}
+                  </span>
+                  {confirmRevoke === c.id && (
+                    <p className="w-full text-label-sm text-on-surface-variant">Destroying the key stops scheduled refresh at once. Data already loaded stays. Revoke the key in Anthropic too.</p>
+                  )}
+                </div>
+
+                {adapters.length === 0 ? (
+                  <p className="text-body-sm text-on-surface-variant">No test or sync recorded for this connection yet.</p>
+                ) : (
+                  <div className="-mx-5 overflow-x-auto px-5">
+                    <table className={`${table.root} min-w-[34rem]`}>
+                      <thead className={table.head}>
+                        <tr>
+                          <th className={`${table.th} text-left`}>Data</th><th className={`${table.th} text-left`}>Access</th>
+                          <th className={`${table.th} text-right`}>Last sync</th><th className={`${table.th} text-right`} title="When Anthropic last refreshed this data">Anthropic data as of</th>
+                          <th className={`${table.th} text-right`}>Status</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {adapters.map((a) => (
+                          <tr key={a.adapter} className={table.row}>
+                            <td className={`${table.td} text-on-surface`}>{label(a.adapter)}</td>
+                            <td className={`${table.td}`} title={a.probeNote ?? undefined}>
+                              {a.probe ? <StatusBadge tone={status(a.probe).tone}>{status(a.probe).text}</StatusBadge> : <span className="text-label-sm text-on-surface-variant">Not tested</span>}
+                            </td>
+                            <td className={`${table.td} num text-right text-label-sm text-on-surface-variant`}>{fmtTime(a.lastRun?.created_at ?? null)}</td>
+                            <td className={`${table.td} num text-right text-label-sm text-on-surface-variant`}>{fmtTime(a.dataRefreshedAt)}</td>
+                            <td className={`${table.td} text-right`} title={a.lastRun?.error?.message}>
+                              <StatusBadge tone={ADAPTER_STATE[a.state].tone}>{ADAPTER_STATE[a.state].text}</StatusBadge>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </div>
+            );
+          })()}
         </Panel>
       </div>
+
+      <Panel title="Recent sync runs">
+        {runs.length === 0 ? (
+          <EmptyState compact icon={History} title="No syncs yet" />
+        ) : (
+          <div className="-mx-5 overflow-x-auto px-5">
+            <table className={`${table.root} min-w-[30rem]`}>
+              <thead className={table.head}>
+                <tr><th className={`${table.th} text-left`}>Connection</th><th className={`${table.th} text-left`}>Data</th><th className={`${table.th} text-left`}>Window</th><th className={`${table.th} text-right`}>Rows</th><th className={`${table.th} text-right`}>Status</th></tr>
+              </thead>
+              <tbody>
+                {runs.map((s) => (
+                  <tr key={s.id} className={table.row}>
+                    <td className={`${table.td} text-on-surface`}>{connectors.find((c) => c.id === s.connector_id)?.name ?? '—'}</td>
+                    <td className={`${table.td} text-on-surface`}>{label(s.adapter)}</td>
+                    <td className={`${table.td} num text-label-sm text-on-surface-variant`}>{s.window_start} → {s.window_end}</td>
+                    <td className={`${table.td} num text-right text-on-surface`}>{s.rows_read}</td>
+                    <td className={`${table.td} text-right`}>
+                      {s.status === 'ok' ? <StatusBadge tone="positive">OK</StatusBadge> : <StatusBadge tone={status(s.status).tone}>{status(s.status).text}</StatusBadge>}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </Panel>
 
       {tasks.length > 0 && (
         <Panel title="Background refresh" description={polling ? 'Updating every 15 seconds while work is queued or running' : 'Latest tasks run by Peek\'s ingestion service'}>
@@ -733,6 +851,30 @@ const ScheduleBlock: React.FC<{
     </div>
   );
 };
+
+const STEP_TONE: Record<ConnectStep['state'], string> = {
+  done: 'bg-positive text-on-primary', current: 'bg-primary text-on-primary', todo: 'bg-surface-container-high text-on-surface-variant',
+  failed: 'bg-negative text-on-primary',
+};
+const ConnectStepper: React.FC<{ steps: ConnectStep[] }> = ({ steps }) => (
+  <nav aria-label="Connect steps" className="rounded-xl border border-outline-variant bg-surface-container px-4 py-3">
+    <ol className="flex flex-wrap items-start gap-x-6 gap-y-3">
+      {steps.map((st, i) => (
+        <li key={st.key} className="flex min-w-0 items-start gap-2" aria-current={st.state === 'current' ? 'step' : undefined}>
+          <span className={`mt-0.5 flex size-5 shrink-0 items-center justify-center rounded-full text-label-sm font-semibold ${STEP_TONE[st.state]}`}>
+            {st.state === 'done' ? <Check aria-hidden className="size-3" /> : st.state === 'failed' ? <X aria-hidden className="size-3" /> : i + 1}
+          </span>
+          <span className="min-w-0">
+            <span className={`block text-body-sm ${st.state === 'todo' ? 'text-on-surface-variant' : 'font-medium text-on-surface'}`}>
+              {st.label}<span className="sr-only">{` (${st.state})`}</span>
+            </span>
+            {st.detail && <span className="block text-label-sm text-on-surface-variant">{st.detail}</span>}
+          </span>
+        </li>
+      ))}
+    </ol>
+  </nav>
+);
 
 const sentenceCase = (t: string) => (t ? t[0].toUpperCase() + t.slice(1) : t);
 const sentence = (k: string) => { const t = k.replace(/_/g, ' '); return t[0].toUpperCase() + t.slice(1); };
