@@ -6,14 +6,14 @@ import { RunFailure, type IngestPort } from '../../../supabase/functions/_shared
 import { SyncInputError } from '../../../supabase/functions/_shared/anthropic/sync.ts';
 import { EnvelopeError, LocalUnwrapper, importKekPublicKey, sealSecret, toBase64 } from '../../../supabase/functions/_shared/crypto/envelope.ts';
 import { checkPath, gcsEvidenceStore } from '../../../services/ingestion-worker/src/evidence.ts';
-import { classify, effectiveWindow, runOnce, scrub, type Lease, type Outcome, type WorkerDb } from '../../../services/ingestion-worker/src/worker.ts';
+import { classify, effectiveWindow, runOnce, scrub, transientRunFailure, type Lease, type Outcome, type WorkerDb } from '../../../services/ingestion-worker/src/worker.ts';
 
 const pem = (label: string, der: ArrayBuffer) =>
   `-----BEGIN ${label}-----\n${toBase64(new Uint8Array(der)).replace(/(.{64})/g, '$1\n')}\n-----END ${label}-----\n`;
 
 const KEY = 'sk-ant-admin01-demo-console';
 
-async function setup(opts: { secret?: string; window?: [string, string]; family?: Lease['connector']['family']; rpcError?: { code: string; message: string } } = {}) {
+async function setup(opts: { secret?: string; window?: [string, string]; family?: Lease['connector']['family']; rpcError?: { code: string; message: string }; baseUrl?: string } = {}) {
   const kp = await crypto.subtle.generateKey(
     { name: 'RSA-OAEP', modulusLength: 3072, publicExponent: new Uint8Array([1, 0, 1]), hash: 'SHA-256' }, true, ['encrypt', 'decrypt']);
   const pub = await importKekPublicKey(pem('PUBLIC KEY', await crypto.subtle.exportKey('spki', kp.publicKey)));
@@ -53,7 +53,7 @@ async function setup(opts: { secret?: string; window?: [string, string]; family?
   };
   const logs: string[] = [];
   const deps = {
-    db, unwrapper, workerId: 'w1', fetchImpl, anthropicBaseUrl: 'https://mock.test', now: () => new Date('2026-12-07T12:00:00Z'),
+    db, unwrapper, workerId: 'w1', fetchImpl, anthropicBaseUrl: opts.baseUrl ?? 'https://mock.test', sleep: async () => {}, now: () => new Date('2026-12-07T12:00:00Z'),
     log: (_l: string, m: string, f?: Record<string, unknown>) => logs.push(`${m} ${JSON.stringify(f ?? {})}`),
     setInterval: () => 0, clearInterval: () => {},
   };
@@ -100,6 +100,35 @@ describe('ingestion worker', () => {
     const b = await setup({ rpcError: { code: '23514', message: 'check' } });
     await runOnce(b.deps);
     expect(b.calls.finish[0].outcome).toBe('failed');
+  });
+
+  it('retries a window when Anthropic is down, even though the sync itself returned', async () => {
+    const { deps, calls, logs } = await setup({ baseUrl: 'https://mock.test/outage' });
+    await runOnce(deps);
+    expect(calls.finish).toHaveLength(1);
+    expect(calls.finish[0]).toMatchObject({ outcome: 'retry', result: null, error: { kind: 'server_error', status: 503 } });
+    expect(logs.join('\n')).not.toContain(KEY);
+  });
+
+  it('pauses when the key is revoked after it was stored', async () => {
+    const { deps, calls } = await setup({ baseUrl: 'https://mock.test/revoked' });
+    await runOnce(deps);
+    expect(calls.finish[0]).toMatchObject({ outcome: 'auth_failed', error: { kind: 'unauthorized' } });
+    expect(calls.rpc.map((c) => c.fn)).toEqual(['connector_record_failure']);
+  });
+
+  it('treats only transient source failures as a reason to retry', () => {
+    const run = (adapter: string, status: string, kind?: string) =>
+      ({ adapter, status, error: kind ? { kind, status: null, message: 'm sk-ant-admin01-secret' } : null });
+    expect(transientRunFailure(undefined)).toBeNull();
+    expect(transientRunFailure([run('analytics_usage', 'ok')])).toBeNull();
+    // A missing scope or a check that did not reconcile will not change on a retry.
+    expect(transientRunFailure([run('actor_usage', 'failed', 'forbidden'), run('analytics_cost', 'failed', 'reconciliation_mismatch')])).toBeNull();
+    for (const k of ['rate_limited', 'server_error', 'network', 'cursor_expired']) {
+      expect(transientRunFailure([run('analytics_usage', 'ok'), run('analytics_cost', 'failed', k)]))
+        .toMatchObject({ kind: k, adapter: 'analytics_cost' });
+    }
+    expect(JSON.stringify(transientRunFailure([run('a', 'failed', 'network')]))).not.toContain('secret');
   });
 
   it('clamps an aged-out backfill window, and skips one that is gone', async () => {

@@ -124,8 +124,13 @@ SELECT results_eq(format($$SELECT key_sha256 = test_helpers.sha('key-b'), key_fi
   $$VALUES (true, 'sk-ant-admin01-…bbbb'::text, 2)$$, 'the connector now names the new key');
 SELECT is((SELECT action FROM public.audit_events WHERE org_id = 'org_cred' ORDER BY seq DESC LIMIT 1), 'credential.rotated', 'rotation is audited');
 
-SELECT is(public.credential_shred_superseded(now() + interval '23 hours'), 0, 'nothing is shredded inside the 24-hour overlap');
-SELECT is(public.credential_shred_superseded(now() + interval '25 hours'), 1, 'the superseded version is shredded after 24 hours');
+-- Checked on this org's rows: the function shreds across all orgs, and a local database may hold others.
+SELECT public.credential_shred_superseded(now() + interval '23 hours');
+SELECT is((SELECT count(*)::int FROM public.connector_credential WHERE org_id = 'org_cred' AND status = 'superseded' AND ciphertext IS NOT NULL), 1,
+  'nothing is shredded inside the 24-hour overlap');
+SELECT public.credential_shred_superseded(now() + interval '25 hours');
+SELECT is((SELECT count(*)::int FROM public.connector_credential WHERE org_id = 'org_cred' AND status = 'superseded' AND ciphertext IS NOT NULL), 0,
+  'the superseded version is shredded after 24 hours');
 SELECT results_eq($$SELECT version, status, wrapped_dek IS NULL AND nonce IS NULL AND ciphertext IS NULL FROM public.connector_credential WHERE org_id = 'org_cred' ORDER BY version$$,
   $$VALUES (1, 'superseded'::text, true), (2, 'active'::text, false)$$, 'version 1 has no key material left');
 SELECT throws_ok($$UPDATE public.connector_credential SET shredded_at = now() + interval '1 day' WHERE org_id = 'org_cred' AND version = 1$$, '42501', NULL,

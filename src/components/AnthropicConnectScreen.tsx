@@ -9,7 +9,7 @@ import { btn, fieldLabel, input, table } from './ui/styles';
 import { SetupChecklist } from './SetupChecklist';
 import { useSetupProgress } from '../lib/useSetupProgress';
 import {
-  ALERT_TONE, TASK_KIND, TASK_STATUS, hasOpenTasks, historyProgress, scheduleSummary, syncNowWindow,
+  alertBadge, keyExpired, TASK_KIND, TASK_STATUS, hasOpenTasks, historyLabel, historyProgress, scheduleSummary, syncNowWindow,
   type IngestAlertRow, type IngestTaskRow, type PausedReason, type ScheduleState,
 } from '../lib/ingestSchedule';
 
@@ -150,6 +150,8 @@ export const AnthropicConnectScreen: React.FC<{ setScreen: (screen: string) => v
   const [runs, setRuns] = useState<SyncRunRow[]>([]);
   const [version, setVersion] = useState(0);
   const [tasks, setTasks] = useState<IngestTaskRow[]>([]);
+  // History windows are read on their own: the latest tasks soon fill up with scheduled refreshes.
+  const [history, setHistory] = useState<IngestTaskRow[]>([]);
   const [alerts, setAlerts] = useState<IngestAlertRow[]>([]);
   // Re-reads connectors, tasks and alerts only (not the setup checklist) while tasks are open.
   const [pollTick, setPollTick] = useState(0);
@@ -184,14 +186,20 @@ export const AnthropicConnectScreen: React.FC<{ setScreen: (screen: string) => v
         supabase.from('ingest_task')
           .select('id, connector_id, kind, status, window_start, window_end, attempts, max_attempts, run_after, finished_at, created_at, last_error')
           .eq('org_id', orgId).order('created_at', { ascending: false }).limit(100),
+        supabase.from('ingest_task')
+          .select('id, connector_id, kind, status, window_start, window_end, attempts, max_attempts, run_after, finished_at, created_at, last_error')
+          .eq('org_id', orgId).eq('kind', 'backfill').limit(1000),
         supabase.from('ingest_alert')
-          .select('id, connector_id, kind, severity, message, created_at')
-          .eq('org_id', orgId).order('created_at', { ascending: false }).limit(8),
-      ]).then(([c, r, t, a]) => {
+          .select('id, connector_id, kind, severity, message, created_at, resolved_at')
+          // Open alerts first, then the most recent.
+          .eq('org_id', orgId).order('resolved_at', { ascending: false, nullsFirst: true })
+          .order('created_at', { ascending: false }).limit(8),
+      ]).then(([c, r, t, h, a]) => {
         if (!live) return;
         setConnectors((c.data ?? []) as ConnectorRow[]);
         setRuns((r.data ?? []) as SyncRunRow[]);
         setTasks((t.data ?? []) as IngestTaskRow[]);
+        setHistory((h.data ?? []) as IngestTaskRow[]);
         setAlerts((a.data ?? []) as IngestAlertRow[]);
       });
     }
@@ -255,7 +263,8 @@ export const AnthropicConnectScreen: React.FC<{ setScreen: (screen: string) => v
       action: 'store', org_id: orgId, kind,
       credential: { type: kind === 'compliance' ? 'api_key' : credType, value: secret.trim() },
       ...(name.trim() ? { name: name.trim() } : {}),
-      ...(expiresOn ? { expires_at: `${expiresOn}T23:59:59Z` } : {}),
+      // The end of the chosen day where the user is, so it shows as that date to them.
+      ...(expiresOn ? { expires_at: new Date(`${expiresOn}T23:59:59`).toISOString() } : {}),
       ...(replaceId ? { connector_id: replaceId } : {}),
     }, 'credential-intake');
     setBusy(null);
@@ -549,9 +558,9 @@ export const AnthropicConnectScreen: React.FC<{ setScreen: (screen: string) => v
             {alerts.map((a) => (
               <li key={a.id} className="flex items-start gap-3 py-2.5 first:pt-0 last:pb-0 text-body-sm">
                 <BellRing aria-hidden className="mt-0.5 size-4 shrink-0 text-on-surface-variant" />
-                <span className="min-w-0 flex-1 text-on-surface">{a.message}</span>
+                <span className={`min-w-0 flex-1 ${a.resolved_at ? 'text-on-surface-variant' : 'text-on-surface'}`}>{a.message}</span>
                 <span className="shrink-0 text-label-sm text-on-surface-variant">{fmtTime(a.created_at)}</span>
-                <StatusBadge tone={ALERT_TONE[a.severity]}>{a.severity === 'critical' ? 'Action needed' : a.severity === 'warning' ? 'Warning' : 'Info'}</StatusBadge>
+                <StatusBadge tone={alertBadge(a).tone}>{alertBadge(a).label}</StatusBadge>
               </li>
             ))}
           </ul>
@@ -576,14 +585,15 @@ export const AnthropicConnectScreen: React.FC<{ setScreen: (screen: string) => v
                   <div className="text-label-sm text-on-surface-variant">
                     Last sync {fmtTime(c.last_sync_at)} · complete through {fmtTime(c.complete_through)}
                   </div>
-                  <ScheduleBlock c={c} tasks={tasks} busy={scheduleBusy === c.id}
+                  <ScheduleBlock c={c} tasks={tasks} history={history} busy={scheduleBusy === c.id}
                     // "Queued" is only true until the work is done; errors stay until the next action.
                     msg={scheduleMsg?.connectorId === c.id && (scheduleMsg.tone !== 'positive' || polling) ? scheduleMsg : null}
                     onSync={() => void requestSync(c)} onPause={() => void setSchedule(c, false)} onResume={() => void setSchedule(c, true)} />
                   <div className="flex flex-wrap items-center gap-2 pt-1">
                     {c.credential_status === 'stored' ? (
-                      <StatusBadge tone="positive" title={`Stored ${fmtTime(c.credential_stored_at)}`}>
-                        {`Key stored · v${c.credential_version}${c.credential_expires_at ? ` · expires ${formatDate(c.credential_expires_at)}` : ''}`}
+                      <StatusBadge tone={keyExpired(c.credential_expires_at) ? 'negative' : 'positive'} title={`Stored ${fmtTime(c.credential_stored_at)}`}>
+                        {`Key stored · v${c.credential_version}${c.credential_expires_at
+                          ? ` · ${keyExpired(c.credential_expires_at) ? 'expired' : 'expires'} ${formatDate(c.credential_expires_at)}` : ''}`}
                       </StatusBadge>
                     ) : c.credential_status === 'revoked' ? (
                       <StatusBadge tone="neutral">Key destroyed</StatusBadge>
@@ -675,12 +685,12 @@ export const AnthropicConnectScreen: React.FC<{ setScreen: (screen: string) => v
 };
 
 const ScheduleBlock: React.FC<{
-  c: ConnectorRow; tasks: IngestTaskRow[]; busy: boolean; msg: { text: string; tone: Tone } | null;
+  c: ConnectorRow; tasks: IngestTaskRow[]; history: IngestTaskRow[]; busy: boolean; msg: { text: string; tone: Tone } | null;
   onSync: () => void; onPause: () => void; onResume: () => void;
-}> = ({ c, tasks, busy, msg, onSync, onPause, onResume }) => {
+}> = ({ c, tasks, history, busy, msg, onSync, onPause, onResume }) => {
   const s = scheduleSummary(c, fmtTime);
   if (!s) return null;
-  const h = historyProgress(tasks, c.id);
+  const h = historyProgress(history, c.id);
   const running = tasks.some((t) => t.connector_id === c.id && t.status === 'leased');
   return (
     <div className="mt-1 space-y-1.5 rounded-lg bg-surface-container-high px-3 py-2">
@@ -709,12 +719,9 @@ const ScheduleBlock: React.FC<{
         <div className="space-y-1">
           <div className="flex items-center gap-2 text-label-sm text-on-surface-variant">
             <ListChecks aria-hidden className="size-3.5" />
-            <span>
-              {h.open === 0 ? 'History loaded' : 'Loading history'}: {h.done} of {h.total} periods of up to 31 days
-              {h.failed > 0 ? ` · ${h.failed} could not load` : ''}
-            </span>
+            <span>{historyLabel(h)}</span>
           </div>
-          {h.open > 0 && (
+          {h.done < h.total && (
             <div className="h-1.5 overflow-hidden rounded-full bg-surface-container" role="progressbar" aria-label="History loaded"
               aria-valuemin={0} aria-valuemax={h.total} aria-valuenow={h.done}>
               <div className="h-full rounded-full bg-primary transition-[width]" style={{ width: `${Math.round((h.done / h.total) * 100)}%` }} />

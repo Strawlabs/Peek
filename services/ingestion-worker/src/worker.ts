@@ -48,6 +48,8 @@ export interface WorkerDeps {
   leaseSeconds?: number;
   anthropicBaseUrl?: string;
   fetchImpl?: typeof fetch;
+  /** Wait between Anthropic HTTP retries; injectable for tests. */
+  sleep?: (ms: number) => Promise<void>;
   now?: () => Date;
   log?: (level: 'info' | 'warn' | 'error', message: string, fields?: Record<string, unknown>) => void;
   /** Heartbeat timer; injectable for tests. */
@@ -91,6 +93,20 @@ export function classify(e: unknown): { outcome: Outcome; error: Record<string, 
   return { outcome: 'retry', error: { kind: 'internal', message } };
 }
 
+const TRANSIENT_KINDS = new Set(['rate_limited', 'server_error', 'network', 'cursor_expired']);
+
+/** The first source run that failed for a reason worth retrying, or null. */
+export function transientRunFailure(runs: unknown): Record<string, unknown> | null {
+  if (!Array.isArray(runs)) return null;
+  for (const r of runs as Array<{ adapter?: string; status?: string; error?: { kind?: string; status?: number | null; message?: string } | null }>) {
+    if (r?.status === 'failed' && r.error?.kind && TRANSIENT_KINDS.has(r.error.kind)) {
+      return { kind: r.error.kind, status: r.error.status ?? null, adapter: r.adapter ?? null,
+               message: scrub(String(r.error.message ?? '')).slice(0, 300) };
+    }
+  }
+  return null;
+}
+
 /**
  * The window to sync for a task, clamped to what Anthropic still serves
  * (a backfill window queued days ago may have aged out at its start).
@@ -130,7 +146,7 @@ export async function runOnce(deps: WorkerDeps): Promise<boolean> {
     const today = (deps.now?.() ?? new Date()).toISOString().slice(0, 10);
     const port = deps.db.port(task.id);
     const base = { orgId: task.org_id, connectorId: task.connector_id, credential, today,
-                   baseUrl: deps.anthropicBaseUrl, fetchImpl: deps.fetchImpl };
+                   baseUrl: deps.anthropicBaseUrl, fetchImpl: deps.fetchImpl, sleep: deps.sleep };
 
     let result: Record<string, unknown>;
     if (connector.family === 'claude_compliance') {
@@ -149,6 +165,18 @@ export async function runOnce(deps: WorkerDeps): Promise<boolean> {
     // Keep the task record small: counts and status, not rows.
     const summary = Object.fromEntries(Object.entries(result).filter(([k]) =>
       ['status', 'rows', 'window_start', 'window_end', 'complete_through', 'warnings', 'activity_window'].includes(k)));
+    // The sync records a source that failed inside its result rather than
+    // throwing. A transient failure (Anthropic down or rate limiting) means the
+    // window is incomplete, so the task is retried; whatever did load is kept
+    // and the re-run replaces it. Other failures (a missing scope, a check that
+    // did not reconcile) are permanent for this window: they are already on the
+    // connector's run history and in the warnings, so the task succeeds.
+    const transient = transientRunFailure(result.runs);
+    if (transient) {
+      const status = await deps.db.finish(task.id, 'retry', null, transient);
+      log('warn', 'task incomplete: a source failed', { ...fields, outcome: 'retry', status, error: transient });
+      return true;
+    }
     const status = await deps.db.finish(task.id, 'succeeded', summary, null);
     log('info', 'task finished', { ...fields, status });
   } catch (e) {

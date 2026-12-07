@@ -7,6 +7,10 @@
 //   sk-ant-api01-demo-enterprise-…     a Claude Enterprise org (seats + activity)
 //   sk-ant-admin01-demo-noscope-…      a key without analytics access (403)
 //   sk-ant-api01-demo-compliance-…     the Enterprise org's Compliance key (activity feed, groups)
+//
+// Fault switches, chosen by the base URL (to rehearse the scheduled path):
+//   …/anthropic-mock/revoked/v1/…   every key is rejected (401), as if revoked in Anthropic
+//   …/anthropic-mock/outage/v1/…    Anthropic is unavailable (503, retry-after 1)
 
 export interface MockResponse {
   status: number;
@@ -276,6 +280,9 @@ export function handleMockRequest(urlText: string, headers: Record<string, strin
   // Works behind a prefix such as /functions/v1/anthropic-mock.
   const at = Math.max(url.pathname.indexOf('/v1/organizations'), url.pathname.indexOf('/v1/compliance'));
   const path = at >= 0 ? url.pathname.slice(at) : url.pathname;
+  const prefix = at >= 0 ? url.pathname.slice(0, at) : '';
+  if (prefix.endsWith('/revoked')) return error(401, 'authentication_error', 'invalid x-api-key');
+  if (prefix.endsWith('/outage')) return { ...error(503, 'overloaded_error', 'Overloaded'), headers: { 'retry-after': '1' } };
   const key = headers['x-api-key'] ?? headers['authorization']?.replace(/^Bearer\s+/i, '') ?? null;
   const family = familyFor(key);
   if (!family) return error(401, 'authentication_error', 'invalid x-api-key');
