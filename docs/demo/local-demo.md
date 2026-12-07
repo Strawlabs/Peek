@@ -60,7 +60,7 @@ Use the app's own login form:
 This account exists only in the local seed. Never create it on a hosted project.
 
 ## 5. Upload the fixtures, invoices first
-Open **Pilot → Pilot Import**, pick each source type and upload, in this order:
+Open **Data sources → Upload files**, pick each source type and upload, in this order (the page preselects the next missing one):
 
 1. **Invoices:** `invoices_2026-10.csv`. Two invoices, Anthropic 1,290.00 and OpenAI 100.00.
 2. **Seat inventory:** `seat_inventory_2026-10.csv`. Nine seats. The `.xlsx` version only has two rows, and shows that spreadsheets load too.
@@ -73,7 +73,7 @@ Things worth trying:
 - Upload a file under the wrong source type: you get the header and schema errors.
 
 ## 5b. Connect Anthropic (simulated)
-Open **Pilot → Connect Anthropic** and set the period to 2026-10-01 to 2026-10-31. These keys only work against the local mock:
+Open **Data sources → Anthropic**. The period defaults to the loaded invoices' period, 2026-10-01 to 2026-10-31. These keys only work against the local mock:
 
 | Key | What it simulates |
 |---|---|
@@ -88,8 +88,20 @@ Steps:
 
 The Enterprise sync takes about 40 seconds, because it stays under Anthropic's 60 requests a minute.
 
+## 5c. Spend overview before the invoice (optional)
+To see early figures, start from a fresh `supabase db reset` and change the order:
+1. **Anthropic:** sync `sk-ant-admin01-demo-console` for 2026-10-01 to 2026-10-31.
+2. **Upload files → Seat inventory:** the seat file loads without an invoice.
+3. **Verify → Spend overview**, month October 2026:
+   - **Provisional** usage of $1,000.00, from the cost API.
+   - **Estimated** seats, not priced yet.
+4. **Add price:** for example $30 for Anthropic `claude_app` Enterprise, basis *contract*, with a source note. The seats become **Estimated** and the snapshot list keeps both versions.
+5. **Upload files → Invoices:** the overview now shows billed lines only ($1,290.00 for Anthropic), and *Early view against the invoice* records the difference for each category.
+
+See [early-spend-view.md](../architecture/early-spend-view.md) for the rules.
+
 ## 6. Build the report
-Open **Pilot → Pilot Report** and click **Run**. The defaults are period 2026-10-01 to 2026-10-31, and 400 tickets resolved for the whole org. You should see:
+Open **Verify → Spend verification**, enter the business outcome ("tickets resolved", 400) and click **Run verification**. The period defaults to the invoices' period, 2026-10-01 to 2026-10-31, and a blank team means the whole org. You should see:
 - **Totals:** invoice total 1,390.00, and charges 1,390.00, which match to the cent.
 - **Unassigned:** 12.2%, made of 140.00 of tax plus the unmatched contractor's share of the Claude seats.
 - **Conservation checks:** all three pass.

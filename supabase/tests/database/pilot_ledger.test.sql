@@ -49,12 +49,10 @@ GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA test_helpers TO anon, authenticated;
 SET LOCAL ROLE authenticated;
 SELECT test_helpers.login('aaaaaaaa-0000-0000-0000-000000000001');
 
-SELECT throws_ok(
-  $$SELECT public.pilot_ingest('org_a', jsonb_build_object(
-      'manifest', test_helpers.manifest('seat_inventory_csv', 'seats-too-early'),
-      'seats', '[{"vendor":"Anthropic","tool":"claude_app","plan_name":"Team Standard","email":"alice@acme.test","effective_from":"2026-09-01"}]'::jsonb))$$,
-  'P0001', 'load Anthropic invoices first: the invoice is the authority for money',
-  'seat files cannot load before the vendor''s invoices');
+SELECT is(public.pilot_ingest('org_a', jsonb_build_object(
+      'manifest', test_helpers.manifest('seat_inventory_csv', 'seats-before-invoice'),
+      'seats', '[{"vendor":"Anthropic","tool":"claude_app","plan_name":"Team Standard","email":"alice@acme.test","effective_from":"2026-09-01"}]'::jsonb))
+  ->> 'seats', '1', 'seat files load before the vendor''s invoices (they are not money); the account has no currency yet');
 
 SELECT throws_ok(
   $$SELECT public.pilot_ingest('org_a', jsonb_build_object(
