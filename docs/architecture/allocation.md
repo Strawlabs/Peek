@@ -1,8 +1,8 @@
-# Allocation runs, epochs and conservation (Phase 1 W3.3)
+# Allocation runs, epochs, conservation and the engine (Phase 1 W3.3–W3.4)
 
-An **allocation run** splits each reconciliation cell's usage cost across applications, people (and, from Phase 2, agents), with whatever can't be attributed shown as **Unattributed**. W3.3 is the storage and the guarantees; the engine that computes the rows is W3.4.
+An **allocation run** splits each reconciliation cell's usage cost across applications, people (and, from Phase 2, agents), with whatever can't be attributed shown as **Unattributed**. W3.3 is the storage and the guarantees; W3.4 is the engine that computes the rows, and the worker that runs it after each load.
 
-Migration `20270102000000_allocation_runs.sql`. Spec: Phase 1 plan W3.3; v3.2 C3 (epochs, cell factors); v3.2.1 §1.1 (run order), §4.1 (one allocation set per dimension); v3.1 §3 (C_u, the factor, flags, conservation); v3 §8.2 (versioning on each row).
+Migrations `20270102000000_allocation_runs.sql` (W3.3) and `20270103000000_allocation_engine.sql` (W3.4). Spec: Phase 1 plan W3.3; v3.2 C3 (epochs, cell factors); v3.2.1 §1.1 (run order), §4.1 (one allocation set per dimension); v3.1 §3 (C_u, the factor, flags, conservation); v3 §8.2 (versioning on each row).
 
 ## Tables
 
@@ -22,8 +22,9 @@ One transaction, under REPEATABLE READ, so cells, coverage and allocation all re
 
 1. `alloc_run_begin(org, from, to, dimensions, calc_version)`. It reserves the next epoch, records the price-book version, and snapshots the cells.
 2. `prepare_scope_day_coverage(org, run, from, to, dimension)` once per dimension (W3.2).
-3. The engine writes `cell_factor` and `allocation` rows. For each cell it uses `direct_target_for_cell`, and falls back to priced weights or Unattributed.
-4. `alloc_run_commit(org, run, telemetry_watermark, dedupe_watermark)`. It records the epoch and audits the run (`allocation.committed`).
+3. `alloc_cell_eligibility(org, run)`: per cell and dimension, the direct target (`direct_target_for_cell`) and the binding behind it, or none.
+4. The engine computes each cell's rows and sends them with `alloc_rows_insert(org, run, rows jsonb)`. Every guarantee below applies to each row.
+5. `alloc_run_commit(org, run, telemetry_watermark, dedupe_watermark)`. It records the epoch and audits the run (`allocation.committed`).
 
 ## Guarantees, enforced by the database
 
@@ -47,6 +48,35 @@ One transaction, under REPEATABLE READ, so cells, coverage and allocation all re
   - A provider revision is restated by a new run at a later epoch; earlier runs keep their figures.
   - `cell_factor_at(org, cell, epoch)` returns the factors as of any epoch.
 
+## The engine (W3.4)
+
+`services/ingestion-worker/src/allocation/engine.ts`: `allocateCell` allocates one cell in one dimension. It is pure, and exact: integer arithmetic on decimal strings, no floating point.
+
+- **Direct 1:1.** An eligible exclusive binding takes the whole cell (`direct_1to1`, confidence high). No prices are needed.
+- **Priced weights** (v3.1 §3.1). With `W = Σ w_a`, `D = max(E_pl, W)` and `f = C_u / D`, each target gets `A_a = f · w_a`, and Unattributed gets `U = f · (D − W)`, which is never negative.
+  - Flags: `within_tolerance` when `W > E_pl`; `over_coverage` when `W > E_pl · (1 + τ)` (τ = 2%). `denominator_kind` is `W` or `E_pl`.
+  - Confidence: medium; low when a weight was priced at a coarse category.
+- **Edge cases** (v3.1 §3.2).
+  - No positive weights: the whole cell is Unattributed.
+  - Price missing (`E_pl` unknown, or 0 while `C_u > 0`): the whole cell is Unattributed, flagged `price_missing`. Nothing is guessed.
+  - Negative amounts are refused. Credits and refunds are not usage (`cost_fact` checks `amount ≥ 0` for usage), so they never reach a cell.
+- **Rounding.** Largest remainder at the cell's own precision, at least cents (`max(2, scale(C_u))`, the S3 rule), so the rows add up to C_u exactly.
+  - Ties go to the lower target id, and Unattributed last.
+  - The unrounded amount is kept to 12 places.
+
+**The driver** (`allocation/run.ts`, `runAllocation`) runs the five steps above in one transaction.
+- In Phase 1 there is no runtime telemetry, so there are no priced weights. A cell is either `direct_1to1` or Unattributed, in both dimensions (`application`, `person`). The priced path is covered by unit and property tests until Phase 2 supplies weights.
+- `calc_version` is `alloc-v1.0`.
+
+**The worker** (`worker.ts`). After an analytics sync succeeds, it allocates the synced window (inclusive days) through `WorkerDb.allocate`. Compliance syncs and windows that will be retried are not allocated.
+- `db.ts` opens a REPEATABLE READ transaction and binds it to the task with `worker_begin`.
+- It retries up to three times on a stale snapshot (40001) or a taken epoch (23505 on `alloc_run_org_id_epoch_key`).
+- Allocation is derived data, so its failure never fails the sync. The task records `allocation_error` (code and scrubbed message) instead of the `allocation` summary, and the next successful sync over those days allocates them again.
+
+**Who may call what.** `peek_ingest_worker` may execute begin, coverage, eligibility, rows and commit, and nothing else. It still has no table privileges.
+- Inside those functions, `alloc_caller_ok(org)` holds the worker to the org of the task it holds a live lease on, in this transaction.
+- No API role (`anon`, `authenticated`, `service_role`) may call them.
+
 ## Decisions
 
 - **A new `allocation` table, not an in-place change to `cost_assignment`.** The plan says allocation "extends" `cost_assignment`. But the S3 pilot's assignment run, report and client-writable policies depend on `cost_assignment` as it is. `allocation` takes its shape plus the new columns, so the pilot is unaffected.
@@ -56,11 +86,17 @@ One transaction, under REPEATABLE READ, so cells, coverage and allocation all re
 - **The conservation key uses a `dimension` column.** v3.2.1 §4.1 keys conservation by target type, but gives each dimension its own Unattributed row. An Unattributed row therefore has to say which dimension it belongs to, so `dimension` carries the spec's target type in that key.
 - **Epochs are reserved when the run begins**, so factor rows carry their epoch. A run that doesn't commit rolls back with its epoch, so committed epochs have no gaps.
 - **Ambiguous cells are not attributed directly.** If a cell's facts carry more than one scope or key, the cell records none. Eligibility then sees no workspace or key and fails closed.
-- **Who can run allocations.** Nobody can start or commit a run, or write these tables, until the engine role gets its grants in W3.4. Members read all of it.
+- **Who can run allocations.** Only the worker, through the functions above, for its leased task's org. Members read all of it.
+- **The binding behind a direct row is checked at commit (W3.4).** Checked per statement, the check fired before deleting an organization had cascaded down to its allocation rows, so an org with direct rows could not be deleted. A binding is still never deleted on its own (`principal_binding_no_delete`).
+- **No `cell_factor` rows yet.** Factors only matter once there are priced weights and run-level cost (Phase 2). Phase 1 rows are direct or Unattributed and need no factor.
+- **The person dimension is by binding only.** Weighting people by Claude Code actor usage needs runtime weights, so it comes with them.
+- **Seat charges (seat → person, the S3 method) still run into `cost_assignment`.** They have not moved to `allocation` yet; see "Not yet".
 
 ## Not yet
 
-- The engine: the factor `f = C_u / max(E_pl, W)`, largest-remainder rounding, and the zero-price, missing-price and over-coverage rules, with property tests (W3.4).
+- Priced weights at runtime, and the `cell_factor` rows that go with them (Phase 2 telemetry).
+- Moving seat → person (S3) from `cost_assignment` into `allocation`.
+- Binding checks (B2) run when a successful task is finished, which is after that window's allocation. A binding they mark suspect affects the next run, not the one that just committed.
 - Reports pinning an epoch (W4.5), and the ClickHouse replica of `cell_factor` (Phase 2).
 
 ## Tests
@@ -80,3 +116,24 @@ One transaction, under REPEATABLE READ, so cells, coverage and allocation all re
   - access.
 - `supabase/tests/database/allocation_runs_concurrency.test.sql` (4): two concurrent runs on two real connections. The second waits and fails on the epoch, and the retry commits as epoch 2.
 - `supabase/tests/database/scope_day_coverage_isolation.test.sql`: a run refuses to start outside REPEATABLE READ.
+- `supabase/tests/database/allocation_engine.test.sql` (25, W3.4) covers:
+  - grants;
+  - eligibility per cell and dimension (exclusive, shared, no key);
+  - rows sent as JSON and refused where W3.3 refuses them;
+  - a full run, its summary and audit;
+  - a committed run being closed;
+  - the deferred binding check.
+- `supabase/tests/database/allocation_engine_worker.test.sql` (12, W3.4), as the real worker login over dblink, covers:
+  - no run outside REPEATABLE READ or without a bound task;
+  - no run or coverage for another org;
+  - a whole run as the driver makes it;
+  - no table reads;
+  - nothing after the task is finished.
+- `src/test/allocation/engine.test.ts` (18): the spec's worked examples, the edge cases, and seeded property tests over 3,000 random cells:
+  - the rows add up to C_u exactly;
+  - nothing is negative;
+  - each target is within one unit of its exact share and never above `C_u · w / E_pl`;
+  - U matches its formula;
+  - the result does not depend on input order.
+- `src/test/allocation/run.test.ts` (7): the driver's call order, rows and batching, and the adapter's transaction and retry rule.
+- `src/test/credentials/worker.test.ts`: allocation after a successful sync; a failed allocation recorded without failing the sync; no allocation for retried or compliance syncs.

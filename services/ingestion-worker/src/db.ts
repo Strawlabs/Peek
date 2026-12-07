@@ -9,10 +9,20 @@
 import type { IngestPort, PortError } from '../../../supabase/functions/_shared/anthropic/run.ts';
 import type { EvidenceStore } from './evidence.ts';
 import type { Lease, Outcome, WorkerDb } from './worker.ts';
+import { runAllocation } from './allocation/run.ts';
 
 export interface Sql {
   unsafe(query: string, params?: unknown[]): Promise<Array<Record<string, unknown>>>;
   begin<T>(fn: (tx: Sql) => Promise<T>): Promise<T>;
+  begin<T>(options: string, fn: (tx: Sql) => Promise<T>): Promise<T>;
+}
+
+// An allocation run is retried when its snapshot went stale (40001: facts
+// changed, or a serialization failure) or another run took the same epoch.
+const ALLOC_ATTEMPTS = 3;
+function allocRetryable(e: unknown): boolean {
+  const err = e as { code?: string; constraint_name?: string };
+  return err.code === '40001' || (err.code === '23505' && err.constraint_name === 'alloc_run_org_id_epoch_key');
 }
 
 // The RPCs the worker may call, with each argument's SQL type.
@@ -42,6 +52,18 @@ export function postgresWorkerDb(sql: Sql, evidence: EvidenceStore): WorkerDb {
       const [row] = await sql.unsafe('SELECT public.worker_finish($1::uuid, $2::text, $3::jsonb, $4::jsonb) AS status',
         [taskId, outcome, result ?? null, error ?? null]);
       return String(row?.status ?? 'unknown');
+    },
+    async allocate(taskId, from, to) {
+      for (let attempt = 1; ; attempt++) {
+        try {
+          return await sql.begin('isolation level repeatable read', async (tx) => {
+            const [row] = await tx.unsafe('SELECT public.worker_begin($1::uuid, $2::text) AS org', [taskId, evidence.backend]);
+            return runAllocation(tx, String(row.org), from, to);
+          });
+        } catch (e) {
+          if (attempt >= ALLOC_ATTEMPTS || !allocRetryable(e)) throw e;
+        }
+      }
     },
     port(taskId): IngestPort {
       return {
