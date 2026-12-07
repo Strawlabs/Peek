@@ -515,3 +515,14 @@ describe('dimension registry', () => {
     expect(sql).toMatch(/SELECT source_kind, 3, source_path[\s\S]+WHERE mapping_version = 2/);
   });
 });
+
+describe('mock fault switches', () => {
+  const h = { 'x-api-key': CONSOLE_KEY, 'anthropic-version': ANTHROPIC_VERSION, 'anthropic-beta': ANALYTICS_USAGE_COST_BETA };
+  const path = '/v1/organizations/me';
+  it('rejects every key under /revoked and is unavailable under /outage', () => {
+    expect(handleMockRequest(`https://m.test/functions/v1/anthropic-mock${path}`, h, NOW).status).toBe(200);
+    expect(handleMockRequest(`https://m.test/functions/v1/anthropic-mock/revoked${path}`, h, NOW).status).toBe(401);
+    const down = handleMockRequest(`https://m.test/functions/v1/anthropic-mock/outage${path}`, h, NOW);
+    expect([down.status, down.headers?.['retry-after']]).toEqual([503, '1']);
+  });
+});

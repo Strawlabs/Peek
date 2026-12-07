@@ -39,6 +39,8 @@ export interface RunOptions {
   credential: Credential;
   baseUrl?: string;
   fetchImpl?: typeof fetch;
+  /** Wait between HTTP retries; injectable for tests. */
+  sleep?: (ms: number) => Promise<void>;
   /** YYYY-MM-DD, UTC. */
   today: string;
 }
@@ -104,7 +106,7 @@ export async function probeAndRegister(
   const keySha256 = await sha256Hex(opts.credential.value);
   const fingerprint = keyFingerprint(opts.credential.value);
   const existing = await port.findConnector(opts.orgId, keySha256);
-  const client = new AnthropicAdminClient({ credential: opts.credential, baseUrl: opts.baseUrl, fetchImpl: opts.fetchImpl });
+  const client = new AnthropicAdminClient({ credential: opts.credential, baseUrl: opts.baseUrl, fetchImpl: opts.fetchImpl, sleep: opts.sleep });
 
   if (opts.kind === 'compliance') {
     if (existing && existing.family !== 'claude_compliance') {
@@ -204,7 +206,7 @@ export async function runComplianceSync(
   port: IngestPort, opts: RunOptions & { connectorId: string; startingDate?: string | null },
 ): Promise<Record<string, unknown>> {
   const { orgId, connectorId, today } = opts;
-  const client = new AnthropicAdminClient({ credential: opts.credential, baseUrl: opts.baseUrl, fetchImpl: opts.fetchImpl });
+  const client = new AnthropicAdminClient({ credential: opts.credential, baseUrl: opts.baseUrl, fetchImpl: opts.fetchImpl, sleep: opts.sleep });
   const nowIso = new Date().toISOString();
   let since: string;
   if (opts.startingDate && /^\d{4}-\d{2}-\d{2}$/.test(opts.startingDate)) {
@@ -239,7 +241,7 @@ export async function runAnalyticsSync(
 ): Promise<Record<string, unknown>> {
   const { orgId, connectorId, family, today } = opts;
   const client = new AnthropicAdminClient({
-    credential: opts.credential, baseUrl: opts.baseUrl, fetchImpl: opts.fetchImpl,
+    credential: opts.credential, baseUrl: opts.baseUrl, fetchImpl: opts.fetchImpl, sleep: opts.sleep,
     // Claude Enterprise Analytics API: 60 requests a minute per organization.
     minIntervalMs: family === 'claude_enterprise' ? 1100 : 0,
   });

@@ -87,14 +87,14 @@ Migration `20261229000000_ingestion_runtime.sql`. A planner turns the agreed cad
 **Planner.** `ingest_plan()` runs from `pg_cron` every 5 minutes. It:
 1. Puts tasks whose lease ran out back in the queue, or marks them dead after `max_attempts` (5).
 2. Shreds superseded keys older than 24 hours.
-3. Warns about key expiry at 14, 7 and 1 days, and pauses the connector once the key has expired.
-4. Plans each connector that has a stored key and an active schedule (`ingest_plan_connector`): history once, the incremental at each slot, and the month close.
+3. Warns about key expiry at 14, 7 and 1 days (the warning gives the time in UTC), and pauses the connector once the key has expired. The expired alert resolves the earlier warning.
+4. Plans each connector that has a stored key and an active schedule (`ingest_plan_connector`): history the first time, the incremental at each slot, and the month close. A history window or month close whose tasks were all cancelled (by a pause, a rejected key or a revoke) is queued again; a window that failed is not, since it already raised an alert.
 
 A unique index allows only one open task per connector, kind and window, so planning is idempotent. Storing a key starts the schedule at once. The trigger is deferred to commit, because `credential_store` marks the connector as stored after inserting the envelope. Revoking cancels what is queued.
 
 **Queue.** `ingest_task` is a table leased with `FOR UPDATE SKIP LOCKED`. The plan named `pgmq`; a table was chosen instead because the lease rules need joins pgmq does not do:
 - at most one running task per connector, and per provider organization (Anthropic's limits are per organization);
-- a paused connector still runs a manual sync;
+- a paused connector still runs a manual sync, but a task is never leased for an expired key;
 - members can read the queue (for progress) through RLS.
 
 Order: manual sync, then incremental, then month close, then history.
@@ -103,15 +103,15 @@ Order: manual sync, then incremental, then month close, then history.
 
 | Outcome | When | Effect |
 |---|---|---|
-| `succeeded` | | Result (counts only) recorded; failure count reset. The last history window raises **History loaded**. |
-| `retry` | rate limit, network, 5xx, expired cursor, KMS unavailable | Back to the queue after 2, 4, 8 … minutes (at most 6 hours) plus up to 30 s jitter; dead after the 5th attempt, with an alert |
+| `succeeded` | | Result (counts only) recorded; failure count reset. **History loaded** is raised once every window has loaded or failed, none waiting only as cancelled. |
+| `retry` | rate limit, network, 5xx, expired cursor, KMS unavailable; also a sync that returned but with a source that failed for one of these reasons | Back to the queue after 2, 4, 8 … minutes (at most 6 hours) plus up to 30 s jitter; dead after the 5th attempt, with an alert |
 | `failed` | bad request, 4xx other than 401/403, a key that does not open | Failed, with an alert |
 | `auth_failed` | 401/403 from Anthropic | Connector paused (`key_rejected`), queue cancelled, critical alert |
 
 Five failures in a row pause the connector (`failing`). Retries that later succeed do not count.
 
 **Owner and admin controls**:
-- `ingest_request_sync(org, connector, start, end)` is **Sync now**. It allows dates from 2026-01-01 to today, at most 93 days, refuses an identical open request, and is audited.
+- `ingest_request_sync(org, connector, start, end)` is **Sync now**. It allows dates from 2026-01-01 to today, at most 93 days, refuses an identical open request or an expired key, and is audited.
 - `ingest_set_schedule(org, connector, active)` pauses or resumes. Pausing cancels the queue. Resuming clears the failure count and plans at once. A connector paused for an expired key resumes only after the key is replaced.
 
 Members can read tasks and alerts; nobody else can.
@@ -134,6 +134,8 @@ Members can read tasks and alerts; nobody else can.
 3. It runs the sync. Each RPC runs in its own transaction that starts with `worker_begin`. A heartbeat extends the lease every third of its length.
 4. `worker_finish` is called with the outcome. Errors are classified as in the table above and scrubbed of anything key-like before they are stored or logged.
 
+The sync records a source that failed inside its result rather than throwing (only a 401 throws). The worker therefore checks the result's runs: a transient failure (`rate_limited`, `server_error`, `network`, `cursor_expired`) means the window is incomplete and the task is retried. Whatever did load is kept, since ingestion supersedes rows and never deletes them. Other failed sources (a missing scope, a cost breakdown that does not reconcile) will not change on a retry; they are already in the run history and warnings, so the task succeeds.
+
 History windows that have aged past what Anthropic keeps are trimmed, or skipped if nothing is left.
 
 **Evidence** goes to Cloud Storage (`PEEK_EVIDENCE_BUCKET`, objects written once with `ifGenerationMatch=0`), or to a local folder in development. Paths are checked to stay inside the org prefix.
@@ -143,7 +145,29 @@ History windows that have aged past what Anthropic keeps are trimmed, or skipped
 **Tests:**
 - `src/test/credentials/worker.test.ts` covers classification, windows, scrubbing, evidence paths, and a full task against the Anthropic mock.
 - `supabase/tests/database/ingestion_runtime.test.sql` covers planner, slots, controls, expiry, leases and grants.
-- `supabase/tests/database/ingestion_worker.test.sql` logs in as the real worker role over `dblink` and covers leasing, task context, outcomes and pausing. It commits a small fixture and deletes it again, and needs the local worker password from `supabase/seed.sql`.
+- `supabase/tests/database/ingestion_worker.test.sql` logs in as the real worker role over `dblink` and covers leasing, task context, outcomes and pausing. It commits a small fixture and deletes it again, and needs the local worker password from `supabase/seed.sql`. Stop the dev worker (`scripts/dev-worker.sh down`) first: it shares the database and could lease the fixture's tasks.
+- `supabase/tests/database/ingestion_replan.test.sql` covers re-queuing cancelled windows, expiry, and resolving alerts.
+
+**Fault testing against the mock.** The Anthropic mock answers by base URL: `…/anthropic-mock/outage/v1/…` returns 503 with `retry-after: 1` (the worker retries the task), and `…/anthropic-mock/revoked/v1/…` returns 401 (the connector pauses as `key_rejected`). Run a second worker with `ANTHROPIC_API_BASE` set to one of these to try either case end to end.
+
+## Progress and alerts in the app (W2.6)
+
+On the Anthropic screen (Data sources → Anthropic), each connection with a stored key shows its schedule:
+- **Refreshing automatically**, with the next refresh time, or **Paused** with the reason.
+- History progress: periods loaded, out of the total, and any that could not load.
+- **Running now** while the worker holds one of its tasks.
+
+Controls:
+- **Sync now** (`ingest_request_sync`) syncs the window chosen in the Credential panel, ending no later than today. For Compliance, it reads from the newest record.
+- **Pause** and **Resume** (`ingest_set_schedule`). Resume is not offered for a rejected or expired key, because the fix is **Replace key**.
+
+Panels:
+- **Alerts** lists the latest alerts, open ones first: history loaded, refresh gave up, paused, and key expiring or expired. An alert is marked **Resolved** (`ingest_alert.resolved_at`) when its cause is dealt with: a new key resolves pause and expiry alerts, resuming resolves a pause, and disconnecting resolves everything still open. If the same cause recurs, the alert reopens.
+- **Background refresh** lists the latest tasks.
+
+While anything is queued or running, the page re-reads connectors, tasks and alerts every 15 seconds.
+
+Alerts are in-app only; email waits for the email-provider decision. Display logic is in `src/lib/ingestSchedule.ts`, tested in `src/test/credentials/ingestSchedule.test.ts`.
 
 ## Deployment on Google Cloud (W2.5)
 

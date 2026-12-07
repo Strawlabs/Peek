@@ -44,8 +44,10 @@ SELECT public.credential_store('org_wk', :'c', gen_random_uuid(), pg_temp.env('c
 RESET ROLE;
 COMMIT;
 
--- Storing planned the schedule; set it aside so this test controls the queue.
--- Test tasks run_after 2000-01-01, so they come before anything else queued.
+-- Storing planned the schedule; set it aside so this test controls the queue:
+-- the history it queued counts as loaded, the rest is cancelled. Test tasks
+-- run_after 2000-01-01, so they come before anything else queued.
+UPDATE public.ingest_task SET status = 'succeeded', finished_at = now() WHERE org_id = 'org_wk' AND kind = 'backfill' AND status = 'queued';
 UPDATE public.ingest_task SET status = 'cancelled', finished_at = now() WHERE org_id = 'org_wk' AND status = 'queued';
 UPDATE public.connector SET next_run_at = now() + interval '30 days' WHERE org_id = 'org_wk';
 SELECT public.ingest_enqueue('org_wk', :'a', 'manual', '2026-10-01', '2026-10-31', '2000-01-01 00:00Z') AS a1 \gset
@@ -60,7 +62,7 @@ SELECT extensions.dblink_connect('wk', format('host=%s port=%s dbname=%s user=pe
 CREATE FUNCTION pg_temp.wq(q text) RETURNS text LANGUAGE sql AS $$ SELECT r FROM extensions.dblink('wk', q) AS t(r text) $$;
 CREATE FUNCTION pg_temp.lease() RETURNS jsonb LANGUAGE sql AS $$ SELECT pg_temp.wq('SELECT public.worker_lease(''w-test'', 300)::text')::jsonb $$;
 
-SELECT plan(44);
+SELECT plan(47);
 
 SELECT is(pg_temp.wq('SELECT session_user::text'), 'peek_ingest_worker', 'connected as the worker login');
 
@@ -128,7 +130,8 @@ SELECT is(pg_temp.wq(format($q$SELECT public.worker_finish(%L, 'failed')$q$, :'a
 SELECT is(pg_temp.lease() -> 'task' ->> 'id', :'a2', 'A is free again, and its next task runs');
 SELECT is(pg_temp.wq(format($q$SELECT public.worker_finish(%L, 'retry', NULL, '{"kind":"rate_limited"}'::jsonb)$q$, :'a2')), 'queued',
   'a transient failure goes back to the queue');
-SELECT ok((SELECT run_after BETWEEN now() + interval '2 minutes' AND now() + interval '2 minutes 31 seconds'
+-- worker_finish ran over dblink, after this transaction's now(): bound by the wall clock.
+SELECT ok((SELECT run_after BETWEEN now() + interval '2 minutes' AND clock_timestamp() + interval '2 minutes 30 seconds'
            AND jsonb_typeof(last_error) = 'object' AND leased_by IS NULL FROM public.ingest_task WHERE id = :'a2'),
   'after 2 minutes (plus jitter) on the first attempt, keeping the error');
 
@@ -157,12 +160,25 @@ SELECT is(pg_temp.wq(format($q$SELECT public.worker_finish(%L, 'retry', NULL, '{
   'a transient failure on the last attempt is dead');
 SELECT is((SELECT kind FROM public.ingest_alert WHERE dedupe_key = 'task_dead:' || :'a2'), 'task_dead', 'and raises an alert');
 
+-- A window cancelled by a pause holds back "History loaded" until it is loaded too.
+SELECT public.ingest_enqueue('org_wk', :'a', 'backfill', '2026-07-01', '2026-07-31', '2000-01-01 00:08Z') AS a_jul \gset
+UPDATE public.ingest_task SET status = 'cancelled', finished_at = now() WHERE id = :'a_jul';
 SELECT public.ingest_enqueue('org_wk', :'a', 'backfill', '2026-08-01', '2026-08-31', '2000-01-01 00:08Z') AS a3 \gset
-SELECT is(pg_temp.lease() -> 'task' ->> 'id', :'a3', '(A''s last history window)');
+SELECT is(pg_temp.lease() -> 'task' ->> 'id', :'a3', '(A''s running history window)');
 SELECT pg_temp.wq(format($q$SELECT public.worker_finish(%L, 'succeeded')$q$, :'a3'));
+SELECT is((SELECT count(*)::int FROM public.ingest_alert WHERE connector_id = :'a' AND kind = 'backfill_done'), 0,
+  'a cancelled window still waiting means history is not loaded yet');
+SELECT public.ingest_enqueue('org_wk', :'a', 'backfill', '2026-07-01', '2026-07-31', '2000-01-01 00:09Z') AS a4 \gset
+SELECT is(pg_temp.lease() -> 'task' ->> 'id', :'a4', '(the cancelled window, queued again)');
+SELECT pg_temp.wq(format($q$SELECT public.worker_finish(%L, 'succeeded')$q$, :'a4'));
 SELECT is((SELECT (severity, consecutive_failures)::text FROM public.ingest_alert JOIN public.connector ON connector.id = ingest_alert.connector_id
            WHERE connector_id = :'a' AND kind = 'backfill_done'), '(info,0)',
-  'the last history window raises "history loaded", and success resets the failure count');
+  'once it is loaded, "history loaded" is raised, and success resets the failure count');
+
+-- An expired key is never leased out, not even for "Sync now".
+UPDATE public.connector SET credential_expires_at = now() - interval '1 minute' WHERE id = :'a';
+SELECT public.ingest_enqueue('org_wk', :'a', 'manual', '2026-12-01', '2026-12-02', '2000-01-01 00:10Z') AS a5 \gset
+SELECT is(pg_temp.lease(), NULL::jsonb, 'a task for a connector whose key expired is not leased');
 
 SELECT * FROM finish();
 
