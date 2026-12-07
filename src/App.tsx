@@ -32,6 +32,7 @@ import { useTheme } from './lib/theme';
 
 import { useAppState } from './context/StateContext';
 import { supabase } from './lib/supabase';
+import { snapshotIdFromSearch } from './lib/finopsReport';
 
 function SetPasswordModal({ onClose }: { onClose: () => void }) {
   const { updatePassword, authSession } = useAppState();
@@ -133,7 +134,8 @@ function SetPasswordModal({ onClose }: { onClose: () => void }) {
 
 function AppShell() {
   const { loading, error, authSession, currentUserRole, currentMemberRole, signOut } = useAppState();
-  const [currentScreen, setScreen] = useState('overview');
+  // ?report=<id> (an emailed or copied link to a saved FinOps report) opens that report.
+  const [currentScreen, setScreen] = useState(() => (snapshotIdFromSearch(window.location.search) ? 'finops-report' : 'overview'));
   const [copilotOpen, setCopilotOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
@@ -145,6 +147,15 @@ function AppShell() {
     { id: 'theme', name: theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme', icon: theme === 'dark' ? Sun : Moon, keywords: 'theme dark light appearance', run: toggleTheme },
     { id: 'signout', name: 'Sign out', icon: LogOut, keywords: 'logout', run: () => { void signOut(); } },
   ], [theme, toggleTheme, signOut]);
+
+  // Leaving the report drops ?report= from the address (the report screen keeps it in step while open).
+  useEffect(() => {
+    if (currentScreen === 'finops-report') return;
+    const url = new URL(window.location.href);
+    if (!url.searchParams.has('report')) return;
+    url.searchParams.delete('report');
+    window.history.replaceState(window.history.state, '', url.pathname + url.search + url.hash);
+  }, [currentScreen]);
 
   // Each screen starts at the top.
   useEffect(() => {
