@@ -15,6 +15,7 @@ import { AnthropicApiError, type Credential } from '../../../supabase/functions/
 import { SyncInputError } from '../../../supabase/functions/_shared/anthropic/sync.ts';
 import { RunFailure, runAnalyticsSync, runComplianceSync, type IngestPort } from '../../../supabase/functions/_shared/anthropic/run.ts';
 import type { OrgFamily } from '../../../supabase/functions/_shared/anthropic/normalize.ts';
+import type { AllocationSummary } from './allocation/run.ts';
 import { EnvelopeError, openSecret, type DekUnwrapper, type Envelope } from '../../../supabase/functions/_shared/crypto/envelope.ts';
 
 export interface Lease {
@@ -39,6 +40,12 @@ export interface WorkerDb {
   finish(taskId: string, outcome: Outcome, result: unknown, error: unknown): Promise<string>;
   /** An IngestPort whose writes run inside worker_begin(taskId). */
   port(taskId: string): IngestPort;
+  /**
+   * One allocation run over the task org's usage cost for [from, to]
+   * (inclusive days), in its own REPEATABLE READ transaction bound to the
+   * task. Optional so a database without the allocation engine still syncs.
+   */
+  allocate?(taskId: string, from: string, to: string): Promise<AllocationSummary>;
 }
 
 export interface WorkerDeps {
@@ -149,6 +156,7 @@ export async function runOnce(deps: WorkerDeps): Promise<boolean> {
                    baseUrl: deps.anthropicBaseUrl, fetchImpl: deps.fetchImpl, sleep: deps.sleep };
 
     let result: Record<string, unknown>;
+    let allocWindow: { start: string; end: string } | null = null;
     if (connector.family === 'claude_compliance') {
       const newest = lease.context.compliance_newest_at;
       result = await runComplianceSync({ ...port, newestComplianceAt: async () => newest }, { ...base, startingDate: null });
@@ -161,6 +169,7 @@ export async function runOnce(deps: WorkerDeps): Promise<boolean> {
       }
       result = await runAnalyticsSync(port, { ...base, family: connector.family, capabilities: connector.capabilities,
                                                start: w.start, end: w.end });
+      allocWindow = w;
     }
     // Keep the task record small: counts and status, not rows.
     const summary = Object.fromEntries(Object.entries(result).filter(([k]) =>
@@ -176,6 +185,19 @@ export async function runOnce(deps: WorkerDeps): Promise<boolean> {
       const status = await deps.db.finish(task.id, 'retry', null, transient);
       log('warn', 'task incomplete: a source failed', { ...fields, outcome: 'retry', status, error: transient });
       return true;
+    }
+    // Allocate the window's cost now that it is loaded (W3.4). Allocation is
+    // derived data: a failure is recorded on the task and logged, and the next
+    // successful sync over these days allocates them again, so the sync itself
+    // never fails or retries because of it.
+    if (allocWindow && deps.db.allocate) {
+      try {
+        summary.allocation = await deps.db.allocate(task.id, allocWindow.start, allocWindow.end);
+      } catch (e) {
+        const err = e as { code?: string; message?: string };
+        summary.allocation_error = { code: err.code ?? null, message: scrub(String(err.message ?? e)).slice(0, 300) };
+        log('error', 'allocation failed', { ...fields, error: summary.allocation_error });
+      }
     }
     const status = await deps.db.finish(task.id, 'succeeded', summary, null);
     log('info', 'task finished', { ...fields, status });

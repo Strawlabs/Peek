@@ -3,6 +3,8 @@
 -- that is the point. The worker must see the fixture, so it is committed and
 -- deleted again at the end (and at the start, in case a run stopped midway).
 -- Needs the local worker password from supabase/seed.sql.
+-- A worker running against the same database (scripts/dev-worker.sh) leases
+-- this test's tasks too: run it with scripts/dev-worker.sh test-db.
 CREATE EXTENSION IF NOT EXISTS pgtap WITH SCHEMA extensions;
 CREATE EXTENSION IF NOT EXISTS dblink WITH SCHEMA extensions;
 
@@ -128,10 +130,13 @@ SELECT is((SELECT (status, result ->> 'rows', lease_until IS NULL)::text FROM pu
 SELECT is(pg_temp.wq(format($q$SELECT public.worker_finish(%L, 'failed')$q$, :'a1')), 'succeeded', 'a finished task stays finished');
 
 SELECT is(pg_temp.lease() -> 'task' ->> 'id', :'a2', 'A is free again, and its next task runs');
+SELECT clock_timestamp() AS before_retry \gset
 SELECT is(pg_temp.wq(format($q$SELECT public.worker_finish(%L, 'retry', NULL, '{"kind":"rate_limited"}'::jsonb)$q$, :'a2')), 'queued',
   'a transient failure goes back to the queue');
--- worker_finish ran over dblink, after this transaction's now(): bound by the wall clock.
-SELECT ok((SELECT run_after BETWEEN now() + interval '2 minutes' AND clock_timestamp() + interval '2 minutes 30 seconds'
+-- worker_finish ran over dblink between the two wall-clock readings. (These
+-- checks run outside a transaction, so now() here is later than the worker's
+-- now(): with 0 s of jitter, run_after was just under now() + 2 minutes.)
+SELECT ok((SELECT run_after BETWEEN :'before_retry'::timestamptz + interval '2 minutes' AND clock_timestamp() + interval '2 minutes 30 seconds'
            AND jsonb_typeof(last_error) = 'object' AND leased_by IS NULL FROM public.ingest_task WHERE id = :'a2'),
   'after 2 minutes (plus jitter) on the first attempt, keeping the error');
 

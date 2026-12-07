@@ -8,6 +8,14 @@
 #   scripts/dev-worker.sh logs        follow the worker's log
 #   scripts/dev-worker.sh status      container state and the queue
 #   scripts/dev-worker.sh down        stop and remove
+#   scripts/dev-worker.sh test-db [files]  run the database tests with the worker paused
+#
+# The worker leases every ready task in the local database, including the
+# ones the database tests queue for their own worker connection
+# (ingestion_worker, allocation_engine_worker). While it runs, those tests
+# fail now and then, whenever a poll lands inside one. Run them with
+# test-db, which pauses the worker for the run and resumes it after, or
+# stop it first (down).
 #
 # Needs: Docker, `supabase start`, and `node scripts/dev-kek.mjs` (writes
 # services/ingestion-worker/.env.local with the local key-encryption key).
@@ -67,8 +75,17 @@ case "${1:-}" in
   down)
     docker rm -f "$NAME" >/dev/null 2>&1 && echo "Worker stopped." || echo "Worker was not running."
     ;;
+  test-db)
+    shift
+    if [[ "$(docker inspect -f '{{.State.Running}} {{.State.Paused}}' "$NAME" 2>/dev/null)" == "true false" ]]; then
+      docker pause "$NAME" >/dev/null
+      trap 'docker unpause "$NAME" >/dev/null && echo "Worker resumed."' EXIT
+      echo "Worker paused for the database tests."
+    fi
+    (cd "$ROOT" && supabase test db "$@")
+    ;;
   *)
-    sed -n '2,15p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '2,22p' "$0" | sed 's/^# \{0,1\}//'
     exit 1
     ;;
 esac

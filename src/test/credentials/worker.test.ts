@@ -131,6 +131,42 @@ describe('ingestion worker', () => {
     expect(JSON.stringify(transientRunFailure([run('a', 'failed', 'network')]))).not.toContain('secret');
   });
 
+  it('allocates the synced window after a successful sync and reports it on the task', async () => {
+    const { deps, calls } = await setup({ window: ['2026-11-01', '2026-12-31'] });
+    const seen: Array<[string, string, string]> = [];
+    const summary = { run_id: 'r1', epoch: 4, calc_version: 'alloc-v1.0', cells: 2, rows: 4, direct_cells: 1, unattributed_cells: 3,
+                      seat_charges: 0, seat_rows: 0 };
+    deps.db.allocate = async (task, from, to) => { seen.push([task, from, to]); return summary; };
+    await runOnce(deps);
+    // The window as synced: clamped to today, inclusive days.
+    expect(seen).toEqual([['t1', '2026-11-01', '2026-12-07']]);
+    expect(calls.finish[0]).toMatchObject({ outcome: 'succeeded', result: { allocation: summary } });
+  });
+
+  it('keeps a sync that loaded even when its allocation fails, and records why', async () => {
+    const { deps, calls, logs } = await setup();
+    deps.db.allocate = async () => { throw Object.assign(new Error(`cell k is not fully allocated (key ${KEY})`), { code: '23514' }); };
+    await runOnce(deps);
+    expect(calls.finish).toHaveLength(1);
+    expect(calls.finish[0]).toMatchObject({ outcome: 'succeeded', error: null,
+      result: { rows: expect.anything(), allocation_error: { code: '23514', message: expect.stringContaining('not fully allocated') } } });
+    expect(JSON.stringify(calls.finish[0].result)).not.toContain(KEY);
+    expect(logs.join('\n')).toContain('allocation failed');
+    expect(logs.join('\n')).not.toContain(KEY);
+  });
+
+  it('does not allocate a window that must be retried, nor a compliance sync', async () => {
+    const a = await setup({ baseUrl: 'https://mock.test/outage' });
+    let n = 0;
+    a.deps.db.allocate = async () => { n++; throw new Error('not expected'); };
+    await runOnce(a.deps);
+    expect(a.calls.finish[0].outcome).toBe('retry');
+    const b = await setup({ family: 'claude_compliance' });
+    b.deps.db.allocate = async () => { n++; throw new Error('not expected'); };
+    await runOnce(b.deps);
+    expect(n).toBe(0);
+  });
+
   it('clamps an aged-out backfill window, and skips one that is gone', async () => {
     expect(effectiveWindow('2026-01-01', '2026-01-31', '2026-12-07')).toEqual({ start: '2026-01-01', end: '2026-01-31' });
     expect(effectiveWindow('2026-12-01', '2026-12-31', '2026-12-07')).toEqual({ start: '2026-12-01', end: '2026-12-07' });
