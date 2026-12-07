@@ -1,7 +1,7 @@
 import type { LucideIcon } from 'lucide-react';
 import {
   LayoutDashboard, FileCheck2, Gauge, Upload, Plug, Link2, ChartColumn, Coins, Sparkles, FileText,
-  ShieldCheck, Scale, Boxes, Puzzle, SquareTerminal, Users, Building2, Settings,
+  ShieldCheck, Scale, FileBarChart2, Boxes, Puzzle, SquareTerminal, Users, Building2, Settings,
 } from 'lucide-react';
 import { canAdminister, type MemberRole } from './security';
 
@@ -35,6 +35,7 @@ export function getNavGroups(userRole: string, memberRole: MemberRole | null | u
       id: 'verify', label: 'Verify', items: [
         { id: 'spend-view', name: 'Spend overview', icon: Gauge, keywords: 'provisional estimated early spend month to date seats price variance' },
         { id: 'pilot-report', name: 'Spend verification', icon: FileCheck2, keywords: 'reconciliation invoices report roi cost per outcome pilot' },
+        { id: 'finops-report', name: 'AI FinOps report', icon: FileBarChart2, keywords: 'finops report coverage explained spend trends run rate model mix next steps' },
       ],
     },
     {

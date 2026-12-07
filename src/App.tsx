@@ -21,6 +21,7 @@ import { LoginScreen } from './components/LoginScreen';
 import { PilotImportScreen } from './components/PilotImportScreen';
 import { BindingsScreen } from './components/BindingsScreen';
 import { ReconciliationScreen } from './components/ReconciliationScreen';
+import { FinopsReportScreen } from './components/FinopsReportScreen';
 import { AnthropicConnectScreen } from './components/AnthropicConnectScreen';
 import { PilotReportScreen } from './components/PilotReportScreen';
 import { SpendViewScreen } from './components/SpendViewScreen';
@@ -259,6 +260,7 @@ function AppShell() {
       case 'bindings': return <BindingsScreen />;
       case 'reconciliation': return <ReconciliationScreen setScreen={setScreen} />;
       case 'pilot-report': return <PilotReportScreen setScreen={setScreen} />;
+      case 'finops-report': return <FinopsReportScreen setScreen={setScreen} />;
       case 'spend-view': return <SpendViewScreen setScreen={setScreen} />;
       case 'integrations': return <IntegrationsScreen />;
       case 'sandbox': return <ProxyPlaygroundScreen />;
