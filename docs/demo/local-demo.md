@@ -96,13 +96,39 @@ The Enterprise sync takes about 40 seconds, because it stays under Anthropic's 6
 
 ## 5b-2. Background refresh with the worker (optional)
 
-After **Keep connected**, the key is stored and a backfill is queued. To run the worker once against local Supabase and the Anthropic mock (needs `node scripts/dev-kek.mjs` from step 2, and Docker):
+After **Keep connected**, the key is stored and its history is queued. The local database plans refreshes every 5 minutes (`pg_cron`); the worker runs them. Start it once and leave it running (needs Docker and `node scripts/dev-kek.mjs` from step 2):
 
 ```bash
-docker run --rm -v "$PWD":/app -w /app/services/ingestion-worker --env-file services/ingestion-worker/.env.local -e PEEK_WORKER_DATABASE_URL='postgres://peek_ingest_worker:peek-local-worker@host.docker.internal:54322/postgres' -e PEEK_EVIDENCE_DIR=/app/services/ingestion-worker/.evidence -e ANTHROPIC_API_BASE=http://host.docker.internal:54321/functions/v1/anthropic-mock -e PEEK_RUN_ONCE=1 denoland/deno:2.1.4 deno run --allow-net --allow-env --allow-read --allow-write=/app/services/ingestion-worker/.evidence --allow-sys=hostname main.ts
+scripts/dev-worker.sh up
 ```
 
-It drains the queue and exits. Evidence lands in `services/ingestion-worker/.evidence/` (git-ignored). The worker password `peek-local-worker` exists only in the local seed.
+It restarts with Docker until you stop it. Follow it, check the queue, or stop it with:
+
+```bash
+scripts/dev-worker.sh logs
+```
+
+```bash
+scripts/dev-worker.sh status
+```
+
+```bash
+scripts/dev-worker.sh down
+```
+
+On the Anthropic screen you'll see:
+- the history loading;
+- **Sync now** finishing within about 15 seconds;
+- the scheduled refresh running at each slot (Console every 6 hours, 00/06/12/18 UTC).
+
+Evidence lands in `services/ingestion-worker/.evidence/` (git-ignored). The worker's password `peek-local-worker` exists only in the local seed.
+
+**With a real Anthropic key.** By default the worker and the edge functions call the local Anthropic mock. To use a real Admin key instead:
+1. Comment out `ANTHROPIC_API_BASE` in `supabase/functions/.env` and restart `supabase functions serve`.
+2. Run `scripts/dev-worker.sh up --real`.
+3. Store the key with **Keep connected**.
+
+The key is still sealed with the local key-encryption key, not Cloud KMS, so this is for trying the flow only.
 
 ## 5c. Spend overview before the invoice (optional)
 To see early figures, start from a fresh `supabase db reset` and change the order:

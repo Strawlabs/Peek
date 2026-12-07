@@ -577,7 +577,8 @@ export const AnthropicConnectScreen: React.FC<{ setScreen: (screen: string) => v
                     Last sync {fmtTime(c.last_sync_at)} · complete through {fmtTime(c.complete_through)}
                   </div>
                   <ScheduleBlock c={c} tasks={tasks} busy={scheduleBusy === c.id}
-                    msg={scheduleMsg?.connectorId === c.id ? scheduleMsg : null}
+                    // "Queued" is only true until the work is done; errors stay until the next action.
+                    msg={scheduleMsg?.connectorId === c.id && (scheduleMsg.tone !== 'positive' || polling) ? scheduleMsg : null}
                     onSync={() => void requestSync(c)} onPause={() => void setSchedule(c, false)} onResume={() => void setSchedule(c, true)} />
                   <div className="flex flex-wrap items-center gap-2 pt-1">
                     {c.credential_status === 'stored' ? (
