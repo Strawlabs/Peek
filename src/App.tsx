@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo } from 'react';
+import { useState, useEffect, useMemo, useCallback } from 'react';
 import { Bot, Moon, Sun, LogOut, RefreshCw, CloudOff } from 'lucide-react';
 import type { EmailOtpType } from '@supabase/supabase-js';
 import { StateProvider } from './context/StateContext';
@@ -22,6 +22,10 @@ import { PilotImportScreen } from './components/PilotImportScreen';
 import { AnthropicConnectScreen } from './components/AnthropicConnectScreen';
 import { PilotReportScreen } from './components/PilotReportScreen';
 import { SpendViewScreen } from './components/SpendViewScreen';
+import { OnboardingScreen } from './components/OnboardingScreen';
+import { LoadingRows } from './components/ui';
+import { useSetupProgress } from './lib/useSetupProgress';
+import { landingScreen } from './lib/onboarding';
 import { canAdminister } from './lib/security';
 import { CommandPalette, type PaletteAction } from './components/CommandPalette';
 import { getNavGroups } from './lib/navigation';
@@ -129,8 +133,22 @@ function SetPasswordModal({ onClose }: { onClose: () => void }) {
 }
 
 function AppShell() {
-  const { loading, error, authSession, currentUserRole, currentMemberRole, signOut } = useAppState();
-  const [currentScreen, setScreen] = useState('overview');
+  const { loading, error, authSession, currentUserRole, currentMemberRole, currentOrganization, signOut } = useAppState();
+  const orgId = currentOrganization.id;
+  // The screen, per signed-in user and org. On the first load of an org (or a
+  // new sign-in) it is chosen from the workspace's state: no usage yet opens
+  // onboarding. After that only the user changes it. Until the choice is made
+  // the main area waits, so a new workspace never flashes the Overview first.
+  const navKey = `${authSession?.id ?? ''}:${orgId}`;
+  const [nav, setNav] = useState<{ key: string; screen: string } | null>(null);
+  const setup = useSetupProgress(authSession ? orgId : '');
+  const usageLoaded = setup.steps.find((s) => s.id === 'usage')?.done ?? false;
+  if (authSession && orgId && !setup.loading && nav?.key !== navKey) {
+    setNav({ key: navKey, screen: landingScreen(usageLoaded) });
+  }
+  const landing = !!authSession && !!orgId && nav?.key !== navKey;
+  const currentScreen = nav && !landing ? nav.screen : 'overview';
+  const setScreen = useCallback((screen: string) => setNav({ key: navKey, screen }), [navKey]);
   const [copilotOpen, setCopilotOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
@@ -244,7 +262,10 @@ function AppShell() {
       return <OverviewScreen setScreen={setScreen} />;
     }
 
+    if (landing) return <LoadingRows rows={4} label="Loading your workspace" />;
+
     switch (currentScreen) {
+      case 'onboarding': return <OnboardingScreen setScreen={setScreen} />;
       case 'overview': return <OverviewScreen setScreen={setScreen} />;
       case 'spend': return <SpendAnalyticsScreen />;
       case 'governance': return <GovernanceCenterScreen />;
