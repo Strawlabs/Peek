@@ -4,6 +4,8 @@
 -- it holds a live lease on, and only that task's org. The fixture is
 -- committed and deleted again (also at the start, in case a run stopped
 -- midway). Needs the local worker password from supabase/seed.sql.
+-- A worker running against the same database (scripts/dev-worker.sh) leases
+-- this test's tasks too: run it with scripts/dev-worker.sh test-db.
 CREATE EXTENSION IF NOT EXISTS pgtap WITH SCHEMA extensions;
 CREATE EXTENSION IF NOT EXISTS dblink WITH SCHEMA extensions;
 
