@@ -1,4 +1,4 @@
-# Bindings: keys and workspaces to applications and people (Phase 1 W3.1)
+# Bindings: keys and workspaces to applications and people (Phase 1 W3.1–3.2)
 
 A **binding** is an owner's or admin's statement that an API key (a *principal*) or a workspace (a *scope*) belongs to an application or a person, for a bounded period. The allocation engine (W3.3–3.4) reads bindings to attribute cost directly. Spend with no usable binding stays **Unattributed**; Peek never guesses.
 
@@ -46,13 +46,71 @@ The list comes from the keys Peek has seen used (its usage and cost facts), not 
 
 Phase 1 accepts keys and workspaces as subjects, and applications and people as targets. The table already allows agents, ingest tokens and OTel selectors, so Phase 2 needs no table change.
 
-## Not in W3.1
+## When a binding can be trusted on a day (W3.2)
 
-- The checks that write `binding_conflict` and mark bindings suspect, and the per-scope, per-day coverage pass (W3.2).
-- Using bindings in allocation (W3.3–3.4).
-- Screens to manage applications and bindings (W4).
+Migration `20270101000000_scope_day_coverage.sql`. Spec: v3.2.1 §1 (scope/day coverage, `direct_target_for_cell`), v3.2 C1 (B2a–c), v3.1 §1.3 (when the checks run, and what suspect means).
+
+| Object | Does |
+|---|---|
+| `principal_day_usage` (view, internal) | Every (day, scope, key) with usage or usage cost. A provider row with no key (Workbench, Claude Code via OAuth, workspace totals) appears with a NULL key. |
+| `scope_day_coverage` | Per run, exclusive scope binding and day with usage: `covered` (every key used in the scope, or any scope under it, is in the coverage list or bound exclusively to the same target in its own right), `uncovered` (names the keys), or `unknown` (a row with no key). |
+| `prepare_scope_day_coverage(org, run, from, to, target_type)` | Fills it. Runs inside the allocation transaction under REPEATABLE READ, once per target type, before any eligibility call, so coverage and cells come from one snapshot. Refuses to run otherwise. |
+| `direct_target_for_cell(org, run, day, chain, chain_types, target_type)` | The one target a cell may be attributed to directly, or NULL (fall back to weights or Unattributed). The chain is the cell's key (or NULL), then its scope and each scope above it. |
+| `binding_checks_run(org, from, to)` | The B2 checks below. Logged in `binding_check_run`. |
+
+**Eligibility.** For a cell on day *d*, take the most specific live exclusive binding of that target type on the chain (b\*). It attributes only if:
+
+1. b\* is usable on *d* (active, or suspect on a day before it became suspect), and has no conflict row on *d*;
+2. no live exclusive binding anywhere on the chain points elsewhere;
+3. no live binding of any mode more specific than b\* points elsewhere (a shared workspace with an exclusive key is fine: the key's cells go to its target);
+4. if b\* is a scope binding: this run's coverage row for b\* on *d* is `covered`. No row, `uncovered` or `unknown` means NULL (fail closed). This applies to cells with and without a key, so a workspace-total cell can't bypass coverage.
+
+Target types are independent and never mixed: a key's own binding keeps attributing in its dimension on a day its workspace is uncovered.
+
+**The checks** run nightly at 02:30 UTC over the last 45 days for every org with a live binding, and after each successful sync window over that window. They write `binding_conflict` and mark bindings suspect from the first conflicting day:
+
+| Check | When | Marks suspect |
+|---|---|---|
+| B2a chain conflict | Two live exclusive bindings on one chain (key and workspace, or nested workspaces) point to different targets | Both |
+| B2b uncovered key | A key is used in an exclusive workspace binding's scope that day and is not covered | The workspace binding |
+| B2c specific override | A binding of any mode, more specific than an exclusive workspace binding, points to a different target | The workspace binding |
+
+A chain is one (day, scope, key) with usage, so conflicts are only raised on days that have cost. Correctness doesn't depend on when the checks run: eligibility recomputes coverage inside each allocation run. The checks exist to mark bindings suspect, audit it (`binding.suspect`), and show owners what to fix (screens: W4.2).
+
+A suspect binding is fixed by ending it and attesting a new one (with the new key listed, or the conflict resolved); it is never made active again. Ending it keeps the days before it became suspect.
+
+### Decisions (W3.2)
+
+- **People as a target type.** v3.2.1 names application and agent; W3.1 binds to people as well, and v3.2.1 §4.1 allocates per target type including people. Eligibility therefore accepts application, person and agent, and refuses anything else (22023).
+- **Suspect is per day.** v3.1 and v3.2 say a binding is suspect "from the first conflicting day", but the v3.2.1 SQL refused every day once the state was suspect. Here a suspect binding keeps attributing the days before `suspect_since`. If an earlier conflict shows up later (a backfill), `suspect_since` moves earlier, never later.
+- **`unknown` is not a conflict.** Rows with no key make the day fail closed, but don't make the binding suspect: re-attesting can't fix them. The coverage row shows why. If this is common for a customer, onboarding should recommend binding keys rather than workspaces (v3.2.1 open decision 4).
+- **Check runs before allocation runs exist.** Until W3.3 adds `alloc_run`, the checks compute coverage under their own run id. Only the latest check run's coverage is kept per org; allocation-run rows are never touched. `scope_day_coverage.alloc_run_id` gets its foreign key in W3.3, and the allocation engine gets EXECUTE on `prepare_scope_day_coverage` and `direct_target_for_cell` then. Nobody else can run them.
+- **Conflicts are kept** when facts are later revised: they record what was seen.
+- **The checks never fail a sync.** After a sync, an error is logged as a warning and the nightly run covers the window again.
+
+## Not yet
+
+- Using bindings in allocation, and the conservation check per run, cell and target type (W3.3–3.4).
+- B5 lifecycle (a key revoked at the provider) and expiry reminders (B6): they need the provider key listing.
+- Screens to manage applications and bindings, with conflict and suspect banners (W4.2).
 
 ## Tests
 
 - `supabase/tests/database/principal_binding.test.sql` (58): privileges and RLS, defaults, applications, the listing step and its token, overlap rules, org limits and grandfathering, Phase 1 limits, end and revoke, the guard under direct writes, isolation between orgs, and audit.
 - `supabase/tests/database/principal_binding_concurrency.test.sql` (6): two real connections attest overlapping bindings at once. For exclusive vs exclusive and exclusive vs shared, the second waits for the first and is refused; two shared bindings both commit. It commits a small fixture and deletes it again.
+- `supabase/tests/database/scope_day_coverage.test.sql` (63, run under REPEATABLE READ):
+  - the usage view;
+  - coverage rows (covered, uncovered with the keys named, unknown);
+  - the eight cases of v3.2.1 §1.3 (T1) and T2;
+  - a run without coverage failing closed;
+  - the person dimension;
+  - rules 2 and 3;
+  - B2a, B2b and B2c with what each marks suspect;
+  - grandfathered limits;
+  - suspect per day, and conflict rows blocking their day;
+  - idempotence and cleanup;
+  - `suspect_since` moving earlier;
+  - a key bound in its own right counting as covered;
+  - the after-sync and nightly runs;
+  - access.
+- `supabase/tests/database/scope_day_coverage_isolation.test.sql` (1): coverage refuses to be prepared outside REPEATABLE READ.
