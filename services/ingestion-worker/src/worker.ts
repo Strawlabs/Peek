@@ -1,0 +1,162 @@
+// The ingestion worker's task loop (Phase 1 W2.4), free of runtime specifics
+// so it runs on Deno in production and under Vitest in tests.
+//
+// One task at a time:
+//   lease  -> worker_lease returns the task, connector and sealed key
+//   open   -> unwrap the data key (Cloud KMS, or the local KEK) and decrypt
+//   run    -> the same probe/sync code as the edge function, through a port
+//             whose every write runs inside worker_begin(task) so the
+//             database accepts it for this task's org only
+//   finish -> worker_finish with succeeded | retry | failed | auth_failed
+//
+// The decrypted key is held only in this task's scope and is never logged.
+
+import { AnthropicApiError, type Credential } from '../../../supabase/functions/_shared/anthropic/client.ts';
+import { SyncInputError } from '../../../supabase/functions/_shared/anthropic/sync.ts';
+import { RunFailure, runAnalyticsSync, runComplianceSync, type IngestPort } from '../../../supabase/functions/_shared/anthropic/run.ts';
+import type { OrgFamily } from '../../../supabase/functions/_shared/anthropic/normalize.ts';
+import { EnvelopeError, openSecret, type DekUnwrapper, type Envelope } from '../../../supabase/functions/_shared/crypto/envelope.ts';
+
+export interface Lease {
+  task: {
+    id: string; org_id: string; connector_id: string; kind: 'backfill' | 'incremental' | 'revision' | 'manual';
+    window_start: string | null; window_end: string | null; attempts: number; max_attempts: number;
+  };
+  connector: {
+    family: OrgFamily | 'claude_compliance'; name: string; external_org_id: string | null;
+    auth_type: 'api_key' | 'oauth_token'; capabilities: Array<{ adapter: string; status: string }>;
+  };
+  credential: { id: string; version: number; envelope: Envelope };
+  context: { compliance_newest_at: string | null };
+}
+
+export type Outcome = 'succeeded' | 'retry' | 'failed' | 'auth_failed';
+
+/** What the loop needs from the database (the worker's own Postgres role). */
+export interface WorkerDb {
+  lease(workerId: string, leaseSeconds: number): Promise<Lease | null>;
+  heartbeat(taskId: string, leaseSeconds: number): Promise<boolean>;
+  finish(taskId: string, outcome: Outcome, result: unknown, error: unknown): Promise<string>;
+  /** An IngestPort whose writes run inside worker_begin(taskId). */
+  port(taskId: string): IngestPort;
+}
+
+export interface WorkerDeps {
+  db: WorkerDb;
+  unwrapper: DekUnwrapper;
+  workerId: string;
+  leaseSeconds?: number;
+  anthropicBaseUrl?: string;
+  fetchImpl?: typeof fetch;
+  now?: () => Date;
+  log?: (level: 'info' | 'warn' | 'error', message: string, fields?: Record<string, unknown>) => void;
+  /** Heartbeat timer; injectable for tests. */
+  setInterval?: (fn: () => void, ms: number) => unknown;
+  clearInterval?: (h: unknown) => void;
+}
+
+/** Anthropic reports usage from 2026-01-01 and keeps 365 days. */
+const EARLIEST = '2026-01-01';
+const LOOKBACK_DAYS = 364;
+const addDays = (d: string, n: number) => new Date(Date.parse(`${d}T00:00:00Z`) + n * 86_400_000).toISOString().slice(0, 10);
+
+/** Redacts anything that looks like a credential before it reaches a log line or the database. */
+export function scrub(text: string): string {
+  return text
+    .replace(/sk-ant-[A-Za-z0-9_.-]+/g, 'sk-ant-[redacted]')
+    .replace(/sk-[A-Za-z0-9_-]{16,}/g, 'sk-[redacted]')
+    .replace(/Bearer\s+\S+/gi, 'Bearer [redacted]');
+}
+
+/** Decides what a failure means for the task. */
+export function classify(e: unknown): { outcome: Outcome; error: Record<string, unknown> } {
+  if (e instanceof AnthropicApiError) {
+    const error = { kind: e.kind, status: e.status || null, message: scrub(e.message).slice(0, 300) };
+    if (e.kind === 'unauthorized' || e.kind === 'forbidden') return { outcome: 'auth_failed', error };
+    if (e.kind === 'rate_limited' || e.kind === 'server_error' || e.kind === 'network' || e.kind === 'cursor_expired') {
+      return { outcome: 'retry', error };
+    }
+    return { outcome: 'failed', error };
+  }
+  if (e instanceof SyncInputError) return { outcome: 'failed', error: { kind: 'input', message: e.message } };
+  if (e instanceof RunFailure) {
+    return { outcome: e.status >= 500 ? 'retry' : 'failed', error: { kind: 'load', status: e.status, message: String(e.body.error ?? '') } };
+  }
+  if (e instanceof EnvelopeError) {
+    // KMS or metadata-server trouble is transient; a key that does not open is not.
+    const transient = /returned (429|5\d\d)|Metadata server/.test(e.message);
+    return { outcome: transient ? 'retry' : 'failed', error: { kind: 'credential', message: e.message } };
+  }
+  const message = e instanceof Error ? scrub(e.message).slice(0, 300) : 'unknown error';
+  return { outcome: 'retry', error: { kind: 'internal', message } };
+}
+
+/**
+ * The window to sync for a task, clamped to what Anthropic still serves
+ * (a backfill window queued days ago may have aged out at its start).
+ * Returns null when nothing in the window is still available.
+ */
+export function effectiveWindow(start: string, end: string, today: string): { start: string; end: string } | null {
+  const floor = [EARLIEST, addDays(today, -LOOKBACK_DAYS)].sort().at(-1)!;
+  const s = start < floor ? floor : start;
+  const e = end > today ? today : end;
+  return s > e ? null : { start: s, end: e };
+}
+
+/**
+ * Leases and runs one task. Returns false when there was nothing to do.
+ * Never throws for a task's own failure: that is reported to the database.
+ */
+export async function runOnce(deps: WorkerDeps): Promise<boolean> {
+  const log = deps.log ?? (() => {});
+  const leaseSeconds = deps.leaseSeconds ?? 900;
+  const lease = await deps.db.lease(deps.workerId, leaseSeconds);
+  if (!lease) return false;
+  const { task, connector } = lease;
+  const fields = { task_id: task.id, org_id: task.org_id, connector_id: task.connector_id, kind: task.kind, attempt: task.attempts };
+  log('info', 'task leased', fields);
+
+  const setI = deps.setInterval ?? ((fn: () => void, ms: number) => setInterval(fn, ms));
+  const clearI = deps.clearInterval ?? ((h: unknown) => clearInterval(h as ReturnType<typeof setInterval>));
+  const beat = setI(() => {
+    deps.db.heartbeat(task.id, leaseSeconds).catch(() => log('warn', 'heartbeat failed', fields));
+  }, Math.max(30, Math.floor(leaseSeconds / 3)) * 1000);
+
+  try {
+    const value = await openSecret(lease.credential.envelope,
+      { orgId: task.org_id, connectorId: task.connector_id, credentialId: lease.credential.id, provider: 'anthropic' },
+      deps.unwrapper);
+    const credential: Credential = { type: connector.auth_type, value };
+    const today = (deps.now?.() ?? new Date()).toISOString().slice(0, 10);
+    const port = deps.db.port(task.id);
+    const base = { orgId: task.org_id, connectorId: task.connector_id, credential, today,
+                   baseUrl: deps.anthropicBaseUrl, fetchImpl: deps.fetchImpl };
+
+    let result: Record<string, unknown>;
+    if (connector.family === 'claude_compliance') {
+      const newest = lease.context.compliance_newest_at;
+      result = await runComplianceSync({ ...port, newestComplianceAt: async () => newest }, { ...base, startingDate: null });
+    } else {
+      const w = effectiveWindow(task.window_start!, task.window_end!, today);
+      if (!w) {
+        await deps.db.finish(task.id, 'succeeded', { skipped: 'window no longer available from Anthropic' }, null);
+        log('info', 'task skipped: window aged out', fields);
+        return true;
+      }
+      result = await runAnalyticsSync(port, { ...base, family: connector.family, capabilities: connector.capabilities,
+                                               start: w.start, end: w.end });
+    }
+    // Keep the task record small: counts and status, not rows.
+    const summary = Object.fromEntries(Object.entries(result).filter(([k]) =>
+      ['status', 'rows', 'window_start', 'window_end', 'complete_through', 'warnings', 'activity_window'].includes(k)));
+    const status = await deps.db.finish(task.id, 'succeeded', summary, null);
+    log('info', 'task finished', { ...fields, status });
+  } catch (e) {
+    const { outcome, error } = classify(e);
+    const status = await deps.db.finish(task.id, outcome, null, error).catch(() => 'unreported');
+    log(outcome === 'retry' ? 'warn' : 'error', 'task failed', { ...fields, outcome, status, error });
+  } finally {
+    clearI(beat);
+  }
+  return true;
+}

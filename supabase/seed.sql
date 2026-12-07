@@ -53,3 +53,8 @@ INSERT INTO public.person (org_id, email, display_name, team, cost_centre) VALUE
   ('org-acme-demo', 'frank@acme.test', 'Frank Example', 'Sales',       'CC-300'),
   ('org-acme-demo', 'gina@acme.test',  'Gina Example',  'Sales',       'CC-300')
 ON CONFLICT (org_id, email) DO NOTHING;
+
+-- Local ingestion worker (services/ingestion-worker). The role is created by
+-- migration 20261229000000 without a login; locally it may sign in with this
+-- password. Hosted projects set their own password outside the repository.
+ALTER ROLE peek_ingest_worker LOGIN PASSWORD 'peek-local-worker';

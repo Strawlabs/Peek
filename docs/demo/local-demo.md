@@ -94,6 +94,16 @@ Steps:
 
 The Enterprise sync takes about 40 seconds, because it stays under Anthropic's 60 requests a minute.
 
+## 5b-2. Background refresh with the worker (optional)
+
+After **Keep connected**, the key is stored and a backfill is queued. To run the worker once against local Supabase and the Anthropic mock (needs `node scripts/dev-kek.mjs` from step 2, and Docker):
+
+```bash
+docker run --rm -v "$PWD":/app -w /app/services/ingestion-worker --env-file services/ingestion-worker/.env.local -e PEEK_WORKER_DATABASE_URL='postgres://peek_ingest_worker:peek-local-worker@host.docker.internal:54322/postgres' -e PEEK_EVIDENCE_DIR=/app/services/ingestion-worker/.evidence -e ANTHROPIC_API_BASE=http://host.docker.internal:54321/functions/v1/anthropic-mock -e PEEK_RUN_ONCE=1 denoland/deno:2.1.4 deno run --allow-net --allow-env --allow-read --allow-write=/app/services/ingestion-worker/.evidence --allow-sys=hostname main.ts
+```
+
+It drains the queue and exits. Evidence lands in `services/ingestion-worker/.evidence/` (git-ignored). The worker password `peek-local-worker` exists only in the local seed.
+
 ## 5c. Spend overview before the invoice (optional)
 To see early figures, start from a fresh `supabase db reset` and change the order:
 1. **Anthropic:** sync `sk-ant-admin01-demo-console` for 2026-10-01 to 2026-10-31.
