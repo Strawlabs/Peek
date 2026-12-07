@@ -76,9 +76,14 @@ const runOnceMode = env('PEEK_RUN_ONCE') === '1';
 
 let stopping = false;
 let lastLoopAt = Date.now();
+let wake: (() => void) | null = null;
+// Cloud Run allows 10 s after SIGTERM: an idle wait ends at once; a running
+// task finishes if it can, otherwise its lease runs out and it is requeued
+// (loads are idempotent).
 const stop = () => {
   if (!stopping) log('info', 'stopping after the current task');
   stopping = true;
+  wake?.();
 };
 Deno.addSignalListener('SIGTERM', stop);
 Deno.addSignalListener('SIGINT', stop);
@@ -108,9 +113,14 @@ while (!stopping) {
     idleBackoff = Math.min(idleBackoff * 2, 300_000);
     if (runOnceMode) break;
   }
-  await new Promise((r) => setTimeout(r, idleBackoff));
+  if (stopping) break;
+  await new Promise<void>((resolve) => {
+    const t = setTimeout(resolve, idleBackoff);
+    wake = () => { clearTimeout(t); resolve(); };
+  });
+  wake = null;
 }
 
 await server?.shutdown();
-await sql.end({ timeout: 10 });
+await sql.end({ timeout: 5 });
 log('info', 'worker stopped');
