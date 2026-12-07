@@ -1,6 +1,6 @@
 import type { LucideIcon } from 'lucide-react';
 import {
-  LayoutDashboard, FileCheck2, Gauge, Upload, Plug, ChartColumn, Coins, Sparkles, FileText,
+  LayoutDashboard, Rocket, FileCheck2, Gauge, Upload, Plug, ChartColumn, Coins, Sparkles, FileText,
   ShieldCheck, Boxes, Puzzle, SquareTerminal, Users, Building2, Settings,
 } from 'lucide-react';
 import { canAdminister, type MemberRole } from './security';
@@ -20,6 +20,7 @@ export function getNavGroups(userRole: string, memberRole: MemberRole | null | u
     {
       id: 'home', label: null, items: [
         { id: 'overview', name: 'Overview', icon: LayoutDashboard, keywords: 'executive home dashboard' },
+        { id: 'onboarding', name: 'Get started', icon: Rocket, keywords: 'onboarding setup checklist connect first steps' },
       ],
     },
     // Customer-facing names: the screen ids keep their original 'pilot-*' names.
