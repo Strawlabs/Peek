@@ -1,6 +1,13 @@
 import React, { useEffect, useState } from 'react';
 import { useAppState } from '../context/StateContext';
 import { supabase } from '../lib/supabase';
+import type { LucideIcon } from 'lucide-react';
+import { Activity, Eye, History, KeyRound, Lock, Plug, Receipt, RefreshCw } from 'lucide-react';
+import { formatDate, formatPeriod } from '../lib/format';
+import { EmptyState, InlineAlert, PageHeader, Panel, StatusBadge, type Tone } from './ui';
+import { btn, fieldLabel, input, table } from './ui/styles';
+import { SetupChecklist } from './SetupChecklist';
+import { useSetupProgress } from '../lib/useSetupProgress';
 
 // Connect a Claude Console or Claude Enterprise organization and sync its
 // usage and cost through the anthropic-sync edge function. An Enterprise
@@ -36,10 +43,10 @@ interface CheckResult {
   check: string; window_start: string; window_end: string; status: string; mismatch_count: number; note: string | null;
 }
 // A check result is not a capability: 'ok' means the figures reconcile.
-const CHECK_STATUS: Record<string, { text: string; tone: string }> = {
-  ok: { text: 'Reconciles', tone: 'text-emerald-400' },
-  mismatch: { text: 'Does not reconcile', tone: 'text-rose-400' },
-  not_run: { text: 'Not run', tone: 'text-amber-300' },
+const CHECK_STATUS: Record<string, { text: string; tone: Tone }> = {
+  ok: { text: 'Reconciles', tone: 'positive' },
+  mismatch: { text: 'Does not reconcile', tone: 'negative' },
+  not_run: { text: 'Not run', tone: 'warning' },
 };
 const CHECK_LABELS: Record<string, string> = {
   cost_type_vs_combined: 'Cost components add up to the combined cost',
@@ -68,17 +75,19 @@ const ADAPTER_LABELS: Record<string, string> = {
   compliance_organizations: 'Organizations (read:compliance_org_data)',
   compliance_activities: 'Activity Feed, metadata only (read:compliance_activities)',
 };
-const STATUS_LABELS: Record<string, { text: string; tone: string }> = {
-  ok: { text: 'Available', tone: 'text-emerald-400' },
-  forbidden: { text: 'No access', tone: 'text-rose-400' },
-  not_available: { text: 'Not offered for this org type', tone: 'text-outline' },
-  unauthorized: { text: 'Key rejected', tone: 'text-rose-400' },
-  hipaa_unsupported: { text: 'Unavailable (HIPAA org)', tone: 'text-amber-300' },
-  error: { text: 'Error', tone: 'text-rose-400' },
-  failed: { text: 'Failed', tone: 'text-rose-400' },
-  unchanged: { text: 'Unchanged', tone: 'text-on-surface-variant' },
-  connected: { text: 'Connected', tone: 'text-emerald-400' },
-  limited: { text: 'Limited', tone: 'text-amber-300' },
+const STATUS_LABELS: Record<string, { text: string; tone: Tone }> = {
+  ok: { text: 'Available', tone: 'positive' },
+  forbidden: { text: 'No access', tone: 'negative' },
+  not_available: { text: 'Not offered for this org type', tone: 'neutral' },
+  unauthorized: { text: 'Key rejected', tone: 'negative' },
+  hipaa_unsupported: { text: 'Unavailable (HIPAA org)', tone: 'warning' },
+  error: { text: 'Error', tone: 'negative' },
+  failed: { text: 'Failed', tone: 'negative' },
+  unchanged: { text: 'Unchanged', tone: 'neutral' },
+  connected: { text: 'Connected', tone: 'positive' },
+  limited: { text: 'Limited', tone: 'warning' },
+  skipped: { text: 'Skipped', tone: 'neutral' },
+  loaded: { text: 'Loaded', tone: 'positive' },
 };
 const FAMILY_LABELS: Record<string, string> = {
   anthropic_console: 'Claude Console (API)', claude_enterprise: 'Claude Enterprise', claude_compliance: 'Claude Enterprise Compliance',
@@ -107,12 +116,12 @@ async function invoke(body: Record<string, unknown>): Promise<ActionResult> {
   }
 }
 
-export const AnthropicConnectScreen: React.FC = () => {
+export const AnthropicConnectScreen: React.FC<{ setScreen: (screen: string) => void }> = ({ setScreen }) => {
   const { currentOrganization } = useAppState();
   const orgId = currentOrganization.id;
   const range = previousMonth();
-  const [credType, setCredType] = useState<'api_key' | 'oauth_token'>('api_key');
   const [kind, setKind] = useState<'analytics' | 'compliance'>('analytics');
+  const [credType, setCredType] = useState<'api_key' | 'oauth_token'>('api_key');
   const [secret, setSecret] = useState('');
   const [name, setName] = useState('');
   const [start, setStart] = useState(range.start);
@@ -122,6 +131,18 @@ export const AnthropicConnectScreen: React.FC = () => {
   const [connectors, setConnectors] = useState<ConnectorRow[]>([]);
   const [runs, setRuns] = useState<SyncRunRow[]>([]);
   const [version, setVersion] = useState(0);
+  const setup = useSetupProgress(orgId, version);
+
+  // Default the sync window to the loaded invoices' period until the user edits the dates.
+  const [datesTouched, setDatesTouched] = useState(false);
+  const [appliedPeriod, setAppliedPeriod] = useState<string | null>(null);
+  const invoicePeriod = setup.invoicePeriod;
+  const periodKey = invoicePeriod ? `${invoicePeriod.start}/${invoicePeriod.end}` : null;
+  if (invoicePeriod && periodKey !== appliedPeriod && !datesTouched) {
+    setAppliedPeriod(periodKey);
+    setStart(invoicePeriod.start);
+    setEnd(invoicePeriod.end);
+  }
 
   // Forget the key when leaving the page.
   useEffect(() => () => setSecret(''), []);
@@ -164,268 +185,297 @@ export const AnthropicConnectScreen: React.FC = () => {
   const failed = !!r?.error;
   // An Enterprise sync also returns the members load; show its counts too.
   const summary: Record<string, unknown> = { ...(r ?? {}), ...((r?.directory as Record<string, unknown> | null) ?? {}) };
+  const status = (s: string) => STATUS_LABELS[s] ?? { text: s, tone: 'neutral' as Tone };
 
   return (
     <div className="space-y-6">
-      <header className="mb-8">
-        <nav className="flex items-center gap-2 text-body-sm text-on-surface-variant mb-2">
-          <span>Pilot</span>
-          <span className="material-symbols-outlined text-[14px]">chevron_right</span>
-          <span className="text-primary font-bold">Connect Anthropic</span>
-        </nav>
-        <h2 className="font-headline-lg text-headline-lg text-on-surface">Connect Anthropic</h2>
-        <p className="font-body-md text-body-md text-on-surface-variant mt-1">
-          Pull daily token usage and reported cost from the Claude Console or Claude Enterprise Usage and Cost Analytics API,
-          plus Enterprise seat activity. Invoices stay the authority for money: reported cost is a measure, never added to spend.
-        </p>
-      </header>
+      <PageHeader
+        eyebrow="Data sources"
+        title="Anthropic"
+        description="Connect your Claude Console or Claude Enterprise organization to pull daily token usage and reported cost per key, workspace and person."
+      />
 
-      <section className="glass-card rounded-xl p-6 space-y-4">
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-body-sm text-on-surface-variant">
-          <div className="bg-surface-container rounded-lg p-4 border border-outline-variant">
-            <div className="font-bold text-on-surface mb-1">Claude Console (API)</div>
-            An Admin API key (<code>sk-ant-admin01-…</code>) created by an organization admin in Console settings, or an OAuth token with
-            <code> org:admin</code>. Set an expiry of 90 days or less.
-          </div>
-          <div className="bg-surface-container rounded-lg p-4 border border-outline-variant">
-            <div className="font-bold text-on-surface mb-1">Claude Enterprise</div>
-            The primary owner turns on the Analytics API in claude.ai and creates a key with only <code>read:analytics</code>
-            {' '}(add <code>read:members</code> to attribute usage to people). Peek never needs a write scope.
-          </div>
-          <div className="md:col-span-2 bg-surface-container rounded-lg p-4 border border-outline-variant">
-            <div className="font-bold text-on-surface mb-1">Claude Enterprise Compliance (optional, second key)</div>
-            For teams and the Activity Feed, create a key for <em>all organizations</em> with <code>read:compliance_activities</code>,
-            <code> read:rbac_groups</code> and <code>read:compliance_org_data</code>. Do <strong>not</strong> add
-            <code> read:compliance_user_data</code>: Peek reads metadata only (who did what, when, and IDs), never chats, files or transcripts.
-          </div>
-        </div>
+      {!setup.loading && <SetupChecklist {...setup} setScreen={setScreen} currentScreen="anthropic-connect" />}
 
-        <div className="grid grid-cols-1 md:grid-cols-6 gap-3 items-end">
-          <label className="md:col-span-1 text-xs uppercase font-bold text-outline">
-            Key type
-            <select value={kind} onChange={(e) => { setKind(e.target.value as 'analytics' | 'compliance'); setResult(null); }}
-              className="mt-1 w-full bg-surface-container border border-outline-variant rounded-lg px-3 py-2 text-body-sm text-on-surface normal-case font-normal">
-              <option value="analytics">Usage and cost</option>
-              <option value="compliance">Compliance (metadata)</option>
-            </select>
-          </label>
-          <label className="md:col-span-1 text-xs uppercase font-bold text-outline">
-            Credential
-            <select value={credType} onChange={(e) => setCredType(e.target.value as 'api_key' | 'oauth_token')} disabled={kind === 'compliance'}
-              className="mt-1 w-full bg-surface-container border border-outline-variant rounded-lg px-3 py-2 text-body-sm text-on-surface normal-case font-normal">
-              <option value="api_key">API key</option>
-              <option value="oauth_token">OAuth token</option>
-            </select>
-          </label>
-          <label className="md:col-span-2 text-xs uppercase font-bold text-outline">
-            Key or token
-            <input type="password" value={secret} onChange={(e) => setSecret(e.target.value)} autoComplete="off" spellCheck={false}
-              placeholder={credType === 'api_key' ? 'sk-ant-…' : 'OAuth bearer token'}
-              className="mt-1 w-full bg-surface-container border border-outline-variant rounded-lg px-3 py-2 text-body-sm text-on-surface font-mono normal-case font-normal" />
-          </label>
-          <label className="md:col-span-2 text-xs uppercase font-bold text-outline">
-            Name (optional)
-            <input value={name} onChange={(e) => setName(e.target.value)} placeholder="Detected from the organization"
-              className="mt-1 w-full bg-surface-container border border-outline-variant rounded-lg px-3 py-2 text-body-sm text-on-surface normal-case font-normal" />
-          </label>
-        </div>
-        <p className="text-xs text-on-surface-variant flex items-center gap-1">
-          <span className="material-symbols-outlined text-[14px]">lock</span>
-          Peek does not store this key. It is sent for each action and kept only while this page is open; Peek saves a fingerprint
-          (<code>sk-ant-admin01-…1234</code>) to recognise the connection.
-        </p>
-
-        <div className="flex flex-col md:flex-row gap-3 md:items-end">
-          <button type="button" onClick={() => void run('probe')} disabled={!secret.trim() || !!busy || !orgId}
-            className="flex items-center justify-center gap-2 border border-primary text-primary px-5 py-2 rounded-lg font-label-md text-label-md hover:bg-primary/10 disabled:opacity-50">
-            <span className="material-symbols-outlined text-[18px]">network_check</span>
-            {busy === 'probe' ? 'Testing…' : 'Test connection'}
-          </button>
-          {kind === 'analytics' && <>
-          <label className="text-xs uppercase font-bold text-outline">
-            From
-            <input type="date" value={start} onChange={(e) => setStart(e.target.value)} min="2026-01-01"
-              className="mt-1 block bg-surface-container border border-outline-variant rounded-lg px-3 py-2 text-body-sm text-on-surface" />
-          </label>
-          <label className="text-xs uppercase font-bold text-outline">
-            To
-            <input type="date" value={end} onChange={(e) => setEnd(e.target.value)} min="2026-01-01"
-              className="mt-1 block bg-surface-container border border-outline-variant rounded-lg px-3 py-2 text-body-sm text-on-surface" />
-          </label>
-          </>}
-          <button type="button" onClick={() => void run('sync')} disabled={!secret.trim() || !!busy || !orgId || !start || !end}
-            className="flex items-center justify-center gap-2 bg-primary text-on-primary px-6 py-2 rounded-lg font-label-md text-label-md hover:opacity-90 disabled:opacity-50">
-            <span className="material-symbols-outlined text-[18px]">sync</span>
-            {busy === 'sync' ? 'Syncing…' : kind === 'compliance' ? 'Sync groups and activity' : 'Sync usage and cost'}
-          </button>
-        </div>
-      </section>
-
-      {result && r && (
-        <section className={`glass-card rounded-xl p-6 space-y-4 border ${failed ? 'border-rose-800/40' : 'border-emerald-700/40'}`}>
-          <div className="flex flex-wrap items-center gap-3">
-            <span className={`material-symbols-outlined ${failed ? 'text-rose-400' : 'text-emerald-400'}`}>{failed ? 'error' : 'check_circle'}</span>
-            <h3 className="font-headline-sm text-headline-sm text-on-surface">
-              {result.action === 'probe' ? 'Connection test' : 'Sync'}: {failed ? 'failed' : result.action === 'probe' ? 'done' : r.status}
-            </h3>
-            {r.family && <span className="text-xs font-bold px-2 py-0.5 rounded bg-primary/15 text-primary">{FAMILY_LABELS[r.family] ?? r.family}</span>}
-            {r.organization?.name && <span className="text-body-sm text-on-surface-variant">{r.organization.name}</span>}
-            {r.fingerprint && <span className="text-xs font-mono text-outline">{r.fingerprint}</span>}
-          </div>
-          {r.error && <p className="text-body-sm text-rose-300">{r.error}</p>}
-          {r.detail && <p className="text-xs text-on-surface-variant">Anthropic said: {r.detail}</p>}
-
-          {r.capabilities && (
-            <table className="w-full text-body-sm">
-              <thead className="text-xs uppercase text-outline">
-                <tr><th className="text-left py-2">Data</th><th className="text-left">Status</th><th className="text-left">Detail</th></tr>
-              </thead>
-              <tbody>
-                {r.capabilities.map((c) => (
-                  <tr key={c.adapter} className="border-t border-outline-variant/30">
-                    <td className="py-2 text-on-surface">{ADAPTER_LABELS[c.adapter] ?? c.adapter}</td>
-                    <td className={`font-bold ${STATUS_LABELS[c.status]?.tone ?? ''}`}>{STATUS_LABELS[c.status]?.text ?? c.status}</td>
-                    <td className="text-xs text-on-surface-variant">{c.note ?? (c.http_status ? `HTTP ${c.http_status}` : '')}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          )}
-
-          {result.action === 'sync' && !failed && (
-            <>
-              <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
-                {r.family === 'claude_compliance' ? <>
-                  <Stat label="Activity window" value={r.activity_window ? `${fmtTime(r.activity_window.since)} → ${fmtTime(r.activity_window.until)}` : 'Not read'} />
-                  <Stat label="Groups" value={r.rows?.groups ?? 0} />
-                  <Stat label="Group members" value={r.rows?.group_members ?? 0} />
-                  <Stat label="Activity records read" value={r.rows?.activities ?? 0} />
-                </> : <>
-                <Stat label="Period" value={`${r.window_start} → ${r.window_end}`} />
-                <Stat label="Usage rows" value={r.rows?.usage ?? 0} />
-                <Stat label="Cost rows" value={r.rows?.costs ?? 0} />
-                </>}
-                {r.rows?.attribution ? <Stat label="Attribution rows" value={r.rows.attribution} /> : null}
-                {r.rows?.activity ? <Stat label="Activity rows" value={r.rows.activity} /> : null}
-                {r.rows?.summaries ? <Stat label="Seat summary days" value={r.rows.summaries} /> : null}
-                {r.family !== 'claude_compliance' && <Stat label="Complete through" value={fmtTime(r.complete_through ?? null)} />}
-                {SUMMARY_KEYS.filter((k) => typeof summary[k] === 'number' && summary[k] !== 0).map((k) => (
-                  <Stat key={k} label={k.replace(/_/g, ' ')} value={summary[k] as number} />
+      <div className="grid grid-cols-1 gap-4 lg:grid-cols-5">
+        <Panel className="lg:col-span-3" title="Credential" description="Used for this session only">
+          <div className="space-y-4">
+            <div className="flex flex-wrap items-center gap-3">
+              <div role="radiogroup" aria-label="Key type" className="inline-flex rounded-lg bg-surface-container-high p-0.5">
+                {([['analytics', 'Usage and cost'], ['compliance', 'Compliance (metadata)']] as const).map(([v, label]) => (
+                  <button key={v} type="button" role="radio" aria-checked={kind === v} onClick={() => { setKind(v); setResult(null); }}
+                    className={`h-8 rounded-md px-3 text-label-md font-medium transition-colors ${kind === v ? 'bg-surface-container text-on-surface shadow-[var(--shadow-panel)]' : 'text-on-surface-variant hover:text-on-surface'}`}>
+                    {label}
+                  </button>
                 ))}
               </div>
-              {r.status === 'unchanged' && (
-                <p className="text-body-sm text-on-surface-variant">Anthropic returned exactly the same data as the last sync, so nothing changed.</p>
+              {kind === 'analytics' && (
+                <div role="radiogroup" aria-label="Credential type" className="inline-flex rounded-lg bg-surface-container-high p-0.5">
+                  {([['api_key', 'API key'], ['oauth_token', 'OAuth token']] as const).map(([v, label]) => (
+                    <button key={v} type="button" role="radio" aria-checked={credType === v} onClick={() => setCredType(v)}
+                      className={`h-8 rounded-md px-3 text-label-md font-medium transition-colors ${credType === v ? 'bg-surface-container text-on-surface shadow-[var(--shadow-panel)]' : 'text-on-surface-variant hover:text-on-surface'}`}>
+                      {label}
+                    </button>
+                  ))}
+                </div>
               )}
-              <RunTable runs={r.runs ?? []} />
-              {(r.checks ?? []).length > 0 && (
-                <table className="w-full text-body-sm">
-                  <thead className="text-xs uppercase text-outline">
-                    <tr><th className="text-left py-2">Reconciliation</th><th className="text-left">Window</th><th className="text-left">Result</th></tr>
-                  </thead>
-                  <tbody>
-                    {(r.checks ?? []).map((c) => (
-                      <tr key={`${c.check}-${c.window_start}`} className="border-t border-outline-variant/30">
-                        <td className="py-2 text-on-surface">{CHECK_LABELS[c.check] ?? c.check}</td>
-                        <td className="text-xs text-on-surface-variant">{c.window_start} → {c.window_end}</td>
-                        <td className={`font-bold ${CHECK_STATUS[c.status]?.tone ?? ''}`}>
-                          {CHECK_STATUS[c.status]?.text ?? c.status}
-                          {c.mismatch_count ? ` (${c.mismatch_count})` : ''}
-                          {c.note ? <span className="block text-xs font-normal text-on-surface-variant">{c.note}</span> : null}
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
+            </div>
+
+            <div className="grid grid-cols-1 gap-3 md:grid-cols-5">
+              <label className="md:col-span-3">
+                <span className={fieldLabel}>Key or token</span>
+                <span className="relative block">
+                  <KeyRound aria-hidden className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-outline" />
+                  <input type="password" value={secret} onChange={(e) => setSecret(e.target.value)} autoComplete="off" spellCheck={false}
+                    placeholder={credType === 'api_key' ? 'sk-ant-…' : 'OAuth bearer token'}
+                    className={`${input} pl-9 font-mono`} />
+                </span>
+              </label>
+              <label className="md:col-span-2">
+                <span className={fieldLabel}>Name (optional)</span>
+                <input value={name} onChange={(e) => setName(e.target.value)} placeholder="Detected from the organization" className={input} />
+              </label>
+            </div>
+
+            <p className="flex items-start gap-2 text-body-sm text-on-surface-variant">
+              <Lock aria-hidden className="mt-0.5 size-4 shrink-0 text-positive" />
+              <span>Peek does not store this key. It is sent for each action and kept only while this page is open; Peek saves a fingerprint (<code className="font-mono text-label-sm">sk-ant-admin01-…1234</code>) to recognise the connection.</span>
+            </p>
+
+            <div className="flex flex-wrap items-end gap-3 border-t border-outline-variant pt-4">
+              <button type="button" onClick={() => void run('probe')} disabled={!secret.trim() || !!busy || !orgId} className={btn.secondary}>
+                {busy === 'probe' ? <RefreshCw aria-hidden className="size-4 animate-spin" /> : <Activity aria-hidden className="size-4" />}
+                {busy === 'probe' ? 'Testing…' : 'Test connection'}
+              </button>
+              <div className="flex flex-1 flex-wrap items-end justify-end gap-3">
+              {kind === 'analytics' && <>
+              <label>
+                <span className={fieldLabel}>From</span>
+                <input type="date" value={start} onChange={(e) => { setDatesTouched(true); setStart(e.target.value); }} min="2026-01-01" className={`${input} w-40`} />
+              </label>
+              <label>
+                <span className={fieldLabel}>To</span>
+                <input type="date" value={end} onChange={(e) => { setDatesTouched(true); setEnd(e.target.value); }} min="2026-01-01" className={`${input} w-40`} />
+              </label>
+              </>}
+              <button type="button" onClick={() => void run('sync')} disabled={!secret.trim() || !!busy || !orgId || !start || !end} className={btn.primary}>
+                <RefreshCw aria-hidden className={`size-4 ${busy === 'sync' ? 'animate-spin' : ''}`} />
+                {busy === 'sync' ? 'Syncing…' : kind === 'compliance' ? 'Sync groups and activity' : 'Sync usage and cost'}
+              </button>
+              </div>
+              {kind === 'analytics' && invoicePeriod && !datesTouched && (
+                <p className="w-full text-right text-label-sm text-on-surface-variant">Matches your invoice period, {formatPeriod(invoicePeriod.start, invoicePeriod.end)}</p>
               )}
-              {(r.warnings ?? []).length > 0 && (
-                <ul className="space-y-1 text-body-sm text-amber-300">
-                  {(r.warnings ?? []).map((w, i) => <li key={i}>{w}</li>)}
+            </div>
+          </div>
+        </Panel>
+
+        <Panel className="lg:col-span-2" title="What Peek needs">
+          <dl className="space-y-3 text-body-sm">
+            <div>
+              <dt className="font-medium text-on-surface">Claude Console (API)</dt>
+              <dd className="text-on-surface-variant">An Admin API key (<code className="font-mono text-label-sm">sk-ant-admin01-…</code>) created by an organization admin in Console settings, or an OAuth token with <code className="font-mono text-label-sm">org:admin</code>. Set an expiry of 90 days or less.</dd>
+            </div>
+            <div>
+              <dt className="font-medium text-on-surface">Claude Enterprise</dt>
+              <dd className="text-on-surface-variant">The primary owner turns on the Analytics API in claude.ai and creates a key with only <code className="font-mono text-label-sm">read:analytics</code> (add <code className="font-mono text-label-sm">read:members</code> to attribute usage to people). Peek never needs a write scope.</dd>
+            </div>
+            <div>
+              <dt className="font-medium text-on-surface">Claude Enterprise Compliance (optional, second key)</dt>
+              <dd className="text-on-surface-variant">For teams and the Activity Feed, a key for <em>all organizations</em> with <code className="font-mono text-label-sm">read:compliance_activities</code>, <code className="font-mono text-label-sm">read:rbac_groups</code> and <code className="font-mono text-label-sm">read:compliance_org_data</code>. Do <strong>not</strong> add <code className="font-mono text-label-sm">read:compliance_user_data</code>: Peek reads metadata only (who did what, when, and IDs), never chats, files or transcripts.</dd>
+            </div>
+          </dl>
+          <ul className="mt-4 space-y-2.5 border-t border-outline-variant pt-4 text-body-sm">
+            <Assurance icon={Lock} text="The key is never stored, only its fingerprint" />
+            <Assurance icon={Eye} text="Read-only scopes; Peek changes nothing in Anthropic" />
+            <Assurance icon={Receipt} text="Invoices stay the authority for money: reported cost is a measure, never added to spend" />
+          </ul>
+        </Panel>
+      </div>
+
+      {result && r && (
+        <div aria-live="polite">
+          <Panel
+            title={result.action === 'probe' ? 'Connection test' : 'Sync'}
+            description={[r.organization?.name, r.family ? FAMILY_LABELS[r.family] ?? r.family : null].filter(Boolean).join(' · ') || undefined}
+            actions={failed
+              ? <StatusBadge tone="negative">Failed</StatusBadge>
+              : result.action === 'probe' ? <StatusBadge tone="positive">Done</StatusBadge>
+                : <StatusBadge tone={status(r.status ?? '').tone}>{status(r.status ?? '').text}</StatusBadge>}
+          >
+            <div className="space-y-4">
+              {r.fingerprint && <p className="text-body-sm text-on-surface-variant">Key fingerprint <span className="font-mono text-on-surface">{r.fingerprint}</span></p>}
+              {r.error && (
+                <InlineAlert tone="negative" title={r.error}>
+                  {r.detail && <>Anthropic said: {r.detail}</>}
+                </InlineAlert>
+              )}
+              {!r.error && r.detail && <p className="text-body-sm text-on-surface-variant">Anthropic said: {r.detail}</p>}
+
+              {r.capabilities && (
+                <ul className="divide-y divide-outline-variant rounded-lg border border-outline-variant">
+                  {r.capabilities.map((c) => (
+                    <li key={c.adapter} className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 text-body-sm">
+                      <span className="text-on-surface">{ADAPTER_LABELS[c.adapter] ?? c.adapter}</span>
+                      <span className="flex items-center gap-3">
+                        <span className="text-label-sm text-on-surface-variant">{c.note ?? (c.http_status ? `HTTP ${c.http_status}` : '')}</span>
+                        <StatusBadge tone={status(c.status).tone}>{status(c.status).text}</StatusBadge>
+                      </span>
+                    </li>
+                  ))}
                 </ul>
               )}
-            </>
-          )}
-        </section>
+
+              {result.action === 'sync' && !failed && (
+                <>
+                  <dl className="grid grid-cols-2 gap-x-6 gap-y-4 md:grid-cols-4">
+                    {r.family === 'claude_compliance' ? <>
+                      <Stat label="Activity window" value={r.activity_window ? `${fmtTime(r.activity_window.since)} → ${fmtTime(r.activity_window.until)}` : 'Not read'} small />
+                      <Stat label="Groups" value={r.rows?.groups ?? 0} />
+                      <Stat label="Group members" value={r.rows?.group_members ?? 0} />
+                      <Stat label="Activity records read" value={r.rows?.activities ?? 0} />
+                    </> : <>
+                      <Stat label="Period" value={`${formatDate(r.window_start)} – ${formatDate(r.window_end)}`} small />
+                      <Stat label="Usage rows" value={r.rows?.usage ?? 0} />
+                      <Stat label="Cost rows" value={r.rows?.costs ?? 0} />
+                    </>}
+                    {r.rows?.attribution ? <Stat label="Attribution rows" value={r.rows.attribution} /> : null}
+                    {r.rows?.activity ? <Stat label="Activity rows" value={r.rows.activity} /> : null}
+                    {r.rows?.summaries ? <Stat label="Seat summary days" value={r.rows.summaries} /> : null}
+                    {r.family !== 'claude_compliance' && <Stat label="Complete through" value={fmtTime(r.complete_through ?? null)} small />}
+                    {SUMMARY_KEYS.filter((k) => typeof summary[k] === 'number' && summary[k] !== 0).map((k) => (
+                      <Stat key={k} label={sentence(k)} value={summary[k] as number} />
+                    ))}
+                  </dl>
+                  {r.status === 'unchanged' && (
+                    <p className="text-body-sm text-on-surface-variant">Anthropic returned exactly the same data as the last sync, so nothing changed.</p>
+                  )}
+                  <RunTable runs={r.runs ?? []} />
+                  {(r.checks ?? []).length > 0 && (
+                    <div className="overflow-x-auto">
+                      <table className={`${table.root} min-w-[30rem]`}>
+                        <thead className={table.head}>
+                          <tr><th className={`${table.th} text-left`}>Reconciliation</th><th className={`${table.th} text-left`}>Window</th><th className={`${table.th} text-right`}>Result</th></tr>
+                        </thead>
+                        <tbody>
+                          {(r.checks ?? []).map((c) => (
+                            <tr key={`${c.check}-${c.window_start}`} className={table.row}>
+                              <td className={`${table.td} text-on-surface`}>
+                                {CHECK_LABELS[c.check] ?? c.check}
+                                {c.note ? <span className="block text-label-sm text-on-surface-variant">{c.note}</span> : null}
+                              </td>
+                              <td className={`${table.td} num text-label-sm text-on-surface-variant`}>{c.window_start} → {c.window_end}</td>
+                              <td className={`${table.td} text-right`}>
+                                <StatusBadge tone={(CHECK_STATUS[c.status] ?? status(c.status)).tone}>{`${(CHECK_STATUS[c.status] ?? status(c.status)).text}${c.mismatch_count ? ` (${c.mismatch_count})` : ''}`}</StatusBadge>
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                  {(r.warnings ?? []).length > 0 && (
+                    <InlineAlert tone="warning" title="Warnings">
+                      <ul className="space-y-0.5">{(r.warnings ?? []).map((w, i) => <li key={i}>{w}</li>)}</ul>
+                    </InlineAlert>
+                  )}
+                </>
+              )}
+            </div>
+          </Panel>
+        </div>
       )}
 
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-        <section className="glass-card rounded-xl p-6 space-y-3">
-          <h3 className="font-headline-sm text-headline-sm text-on-surface">Connections</h3>
+      <div className="grid grid-cols-1 gap-4 lg:grid-cols-5">
+        <Panel className="lg:col-span-2" title="Connections">
           {connectors.length === 0 ? (
-            <p className="text-body-sm text-on-surface-variant">No Anthropic organization connected yet.</p>
+            <EmptyState compact icon={Plug} title="No Anthropic organization connected yet">Test a key above to add one.</EmptyState>
           ) : (
-            <ul className="space-y-2">
+            <ul className="divide-y divide-outline-variant">
               {connectors.map((c) => (
-                <li key={c.id} className="border-t border-outline-variant/30 pt-2 text-body-sm">
-                  <div className="flex justify-between gap-2">
-                    <span className="text-on-surface font-bold">{c.name}</span>
-                    <span className={`font-bold ${STATUS_LABELS[c.status]?.tone ?? ''}`}>{STATUS_LABELS[c.status]?.text ?? c.status}</span>
+                <li key={c.id} className="space-y-1 py-3 first:pt-0 last:pb-0 text-body-sm">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-medium text-on-surface">{c.name}</span>
+                    <StatusBadge tone={status(c.status).tone}>{status(c.status).text}</StatusBadge>
                   </div>
-                  <div className="text-xs text-on-surface-variant">
+                  <div className="text-label-sm text-on-surface-variant">
                     {FAMILY_LABELS[c.family] ?? c.family} · <span className="font-mono">{c.key_fingerprint}</span>
                   </div>
-                  <div className="text-xs text-on-surface-variant">
+                  <div className="text-label-sm text-on-surface-variant">
                     Last sync {fmtTime(c.last_sync_at)} · complete through {fmtTime(c.complete_through)}
                   </div>
                 </li>
               ))}
             </ul>
           )}
-        </section>
+        </Panel>
 
-        <section className="glass-card rounded-xl p-6 space-y-3">
-          <h3 className="font-headline-sm text-headline-sm text-on-surface">Recent sync runs</h3>
+        <Panel className="lg:col-span-3" title="Recent sync runs">
           {runs.length === 0 ? (
-            <p className="text-body-sm text-on-surface-variant">No syncs yet.</p>
+            <EmptyState compact icon={History} title="No syncs yet" />
           ) : (
-            <table className="w-full text-body-sm">
-              <thead className="text-xs uppercase text-outline">
-                <tr><th className="text-left py-2">Data</th><th className="text-left">Window</th><th className="text-right">Rows</th><th className="text-right">Status</th></tr>
-              </thead>
-              <tbody>
-                {runs.map((s) => (
-                  <tr key={s.id} className="border-t border-outline-variant/30">
-                    <td className="py-2 text-on-surface">{ADAPTER_LABELS[s.adapter] ?? s.adapter}</td>
-                    <td className="text-xs text-on-surface-variant">{s.window_start} → {s.window_end}</td>
-                    <td className="text-right text-on-surface">{s.rows_read}</td>
-                    <td className={`text-right font-bold ${s.status === 'ok' ? 'text-emerald-400' : STATUS_LABELS[s.status]?.tone ?? ''}`}>
-                      {s.status === 'ok' ? 'OK' : STATUS_LABELS[s.status]?.text ?? s.status}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+            <div className="-mx-5 overflow-x-auto px-5">
+              <table className={`${table.root} min-w-[30rem]`}>
+                <thead className={table.head}>
+                  <tr><th className={`${table.th} text-left`}>Data</th><th className={`${table.th} text-left`}>Window</th><th className={`${table.th} text-right`}>Rows</th><th className={`${table.th} text-right`}>Status</th></tr>
+                </thead>
+                <tbody>
+                  {runs.map((s) => (
+                    <tr key={s.id} className={table.row}>
+                      <td className={`${table.td} text-on-surface`}>{ADAPTER_LABELS[s.adapter] ?? s.adapter}</td>
+                      <td className={`${table.td} num text-label-sm text-on-surface-variant`}>{s.window_start} → {s.window_end}</td>
+                      <td className={`${table.td} num text-right text-on-surface`}>{s.rows_read}</td>
+                      <td className={`${table.td} text-right`}>
+                        {s.status === 'ok' ? <StatusBadge tone="positive">OK</StatusBadge> : <StatusBadge tone={status(s.status).tone}>{status(s.status).text}</StatusBadge>}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
           )}
-        </section>
+        </Panel>
       </div>
     </div>
   );
 };
 
-const Stat: React.FC<{ label: string; value: React.ReactNode }> = ({ label, value }) => (
-  <div className="bg-surface-container rounded-lg p-3 border border-outline-variant">
-    <div className="text-[11px] uppercase font-bold text-outline">{label}</div>
-    <div className="text-body-md font-bold text-on-surface break-words">{value}</div>
+const sentence = (k: string) => { const t = k.replace(/_/g, ' '); return t[0].toUpperCase() + t.slice(1); };
+
+const Assurance: React.FC<{ icon: LucideIcon; text: string }> = ({ icon: Icon, text }) => (
+  <li className="flex items-start gap-2.5 text-on-surface-variant">
+    <Icon aria-hidden className="mt-0.5 size-4 shrink-0 text-primary" />
+    <span>{text}</span>
+  </li>
+);
+
+const Stat: React.FC<{ label: string; value: React.ReactNode; small?: boolean }> = ({ label, value, small }) => (
+  <div className="min-w-0">
+    <dt className="text-label-sm text-on-surface-variant">{label}</dt>
+    <dd className={`num break-words font-semibold text-on-surface ${small ? 'text-body-md' : 'text-headline-md'}`}>{value}</dd>
   </div>
 );
 
 const RunTable: React.FC<{ runs: AdapterRun[] }> = ({ runs }) =>
   runs.length === 0 ? null : (
-    <table className="w-full text-body-sm">
-      <thead className="text-xs uppercase text-outline">
-        <tr><th className="text-left py-2">Data</th><th className="text-left">Window</th><th className="text-right">Pages</th><th className="text-right">Rows</th><th className="text-right">Status</th></tr>
-      </thead>
-      <tbody>
-        {runs.map((x, i) => (
-          <tr key={i} className="border-t border-outline-variant/30">
-            <td className="py-2 text-on-surface">{ADAPTER_LABELS[x.adapter] ?? x.adapter}</td>
-            <td className="text-xs text-on-surface-variant">{x.window_start} → {x.window_end}</td>
-            <td className="text-right">{x.pages}</td>
-            <td className="text-right">{x.rows_read}</td>
-            <td className={`text-right font-bold ${x.status === 'ok' ? 'text-emerald-400' : 'text-rose-400'}`} title={x.error?.message}>
-              {x.status === 'ok' ? 'OK' : `Failed${x.error ? ` (${x.error.kind})` : ''}`}
-            </td>
-          </tr>
-        ))}
-      </tbody>
-    </table>
+    <div className="overflow-x-auto">
+      <table className={`${table.root} min-w-[30rem]`}>
+        <thead className={table.head}>
+          <tr><th className={`${table.th} text-left`}>Data</th><th className={`${table.th} text-left`}>Window</th><th className={`${table.th} text-right`}>Pages</th><th className={`${table.th} text-right`}>Rows</th><th className={`${table.th} text-right`}>Status</th></tr>
+        </thead>
+        <tbody>
+          {runs.map((x, i) => (
+            <tr key={i} className={table.row}>
+              <td className={`${table.td} text-on-surface`}>{ADAPTER_LABELS[x.adapter] ?? x.adapter}</td>
+              <td className={`${table.td} num text-label-sm text-on-surface-variant`}>{x.window_start} → {x.window_end}</td>
+              <td className={`${table.td} num text-right`}>{x.pages}</td>
+              <td className={`${table.td} num text-right`}>{x.rows_read}</td>
+              <td className={`${table.td} text-right`} title={x.error?.message}>
+                {x.status === 'ok' ? <StatusBadge tone="positive">OK</StatusBadge> : <StatusBadge tone="negative">{`Failed${x.error ? ` (${x.error.kind})` : ''}`}</StatusBadge>}
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
   );
