@@ -226,6 +226,12 @@ export const PilotImportScreen: React.FC<{ setScreen: (screen: string) => void }
               </dl>
               <IssueList title="Errors" issues={result.errors ?? []} tone="negative" />
               <IssueList title="Warnings" issues={result.warnings ?? []} tone="warning" />
+              {accepted && typeof result.invoices === 'number' && result.invoices > 0 && (
+                <div className="flex flex-wrap items-center gap-3 rounded-lg border border-outline-variant p-3">
+                  <p className="min-w-0 flex-1 text-body-sm text-on-surface-variant">Next: classify the lines that are not usage (credits, tax, fees) and close the reconciliation.</p>
+                  <button type="button" className={btn.secondary} onClick={() => setScreen('reconciliation')}>Review reconciliation</button>
+                </div>
+              )}
             </div>
           )}
         </Panel>

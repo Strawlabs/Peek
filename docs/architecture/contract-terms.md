@@ -1,6 +1,8 @@
 # Contract terms (Phase 1 W3.6)
 
-Migration: `supabase/migrations/20270106000000_contract_terms.sql`. The form itself is W4.3.
+Migration: `supabase/migrations/20270106000000_contract_terms.sql`.
+
+**The form (W4.3)** is the *Contract terms* panel on **Data sources → Invoices and contract** (`src/components/ReconciliationScreen.tsx`). It lists every order form with its full price history (`priceHistory`) and creates or amends one through `contractPayload` (`src/lib/reconciliation.ts`), which checks the fields before `contract_terms_save` checks them again. On amend, vendor, account and term start are fixed; a changed price needs the date it starts, and lines can't be removed.
 
 A customer's order form goes into the existing S3 commercial tables. No new store is added.
 
@@ -23,7 +25,7 @@ A customer's order form goes into the existing S3 commercial tables. No new stor
   - A price may not start before the latest one, and must start inside the term.
 - **Audited** as `contract.terms_saved`.
 
-**`contract_terms(org)`** (members): every order form with every price, history included. This is for the W4.3 form.
+**`contract_terms(org)`** (members): every order form with every price, history included. The W4.3 form reads it.
 
 ## Estimated seat cost
 

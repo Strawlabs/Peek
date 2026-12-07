@@ -20,6 +20,7 @@ import { OrganizationManagementScreen } from './components/OrganizationManagemen
 import { LoginScreen } from './components/LoginScreen';
 import { PilotImportScreen } from './components/PilotImportScreen';
 import { BindingsScreen } from './components/BindingsScreen';
+import { ReconciliationScreen } from './components/ReconciliationScreen';
 import { AnthropicConnectScreen } from './components/AnthropicConnectScreen';
 import { PilotReportScreen } from './components/PilotReportScreen';
 import { SpendViewScreen } from './components/SpendViewScreen';
@@ -241,7 +242,7 @@ function AppShell() {
     if (currentUserRole === 'Viewer' && (currentScreen === 'integrations' || currentScreen === 'users' || currentScreen === 'orgs')) {
       return <OverviewScreen setScreen={setScreen} />;
     }
-    if ((currentScreen === 'pilot-import' || currentScreen === 'anthropic-connect' || currentScreen === 'bindings') && !canAdminister(currentMemberRole)) {
+    if ((currentScreen === 'pilot-import' || currentScreen === 'anthropic-connect' || currentScreen === 'bindings' || currentScreen === 'reconciliation') && !canAdminister(currentMemberRole)) {
       return <OverviewScreen setScreen={setScreen} />;
     }
 
@@ -256,6 +257,7 @@ function AppShell() {
       case 'pilot-import': return <PilotImportScreen setScreen={setScreen} />;
       case 'anthropic-connect': return <AnthropicConnectScreen setScreen={setScreen} />;
       case 'bindings': return <BindingsScreen />;
+      case 'reconciliation': return <ReconciliationScreen setScreen={setScreen} />;
       case 'pilot-report': return <PilotReportScreen setScreen={setScreen} />;
       case 'spend-view': return <SpendViewScreen setScreen={setScreen} />;
       case 'integrations': return <IntegrationsScreen />;
