@@ -18,6 +18,9 @@ export interface InvoiceLine {
   line_number: number;
   description: string | null;
   charge_category: 'Usage' | 'Purchase' | 'Tax' | 'Credit' | 'Adjustment';
+  // The file's own line type (discount, credit, tax, …); the reconciler uses it
+  // to tell a discount from a credit. null: the file did not say.
+  charge_type: ChargeType | null;
   charge_frequency: 'one_time' | 'recurring' | 'usage_based';
   price_type: PriceType | null;
   tool: string | null;
@@ -157,6 +160,7 @@ const v = (r: FileRecord, k: string) => r.values[k] ?? null;
 // Generic invoice CSV (one row per invoice line)
 // ---------------------------------------------------------------------------
 const CHARGE_TYPES = ['seat_fee', 'included_pool', 'prepaid_credit', 'usage', 'tax', 'credit', 'discount', 'adjustment', 'other'] as const;
+export type ChargeType = (typeof CHARGE_TYPES)[number];
 
 export const genericInvoice: Adapter = {
   kind: 'generic_invoice_csv',
@@ -249,6 +253,7 @@ export const genericInvoice: Adapter = {
           line_number: Number(lineNo),
           description: v(r, 'description'),
           charge_category: category,
+          charge_type: (chargeType as ChargeType | null) ?? null,
           charge_frequency: (v(r, 'charge_frequency') as InvoiceLine['charge_frequency'] | null)
             ?? (priceType === 'seat_fee' || priceType === 'included_pool' ? 'recurring' : priceType === 'usage_rate' ? 'usage_based' : 'one_time'),
           price_type: priceType,
