@@ -58,7 +58,7 @@ export const BindingsScreen: React.FC = () => {
     void Promise.all([
       supabase.rpc('binding_suggestions', { p_org_id: orgId }),
       supabase.from('application').select('id, name, description, archived_at').eq('org_id', orgId).order('name'),
-      supabase.from('person').select('id, display_name, email').eq('org_id', orgId).order('email'),
+      supabase.from('person_directory').select('id, display_name, email').eq('org_id', orgId).order('email'),
       supabase.from('principal_binding')
         .select('id, subject_type, subject_id, target_type, target_id, mode, state, valid_days, attested_on, suspect_since, suspect_reason, ended_reason')
         .eq('org_id', orgId).order('created_at', { ascending: false }).limit(500),
