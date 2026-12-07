@@ -75,6 +75,46 @@ Windows are at most 31 days. Ranges start no earlier than 2026-01-01 and no more
   - Each adapter run is logged in the append-only `sync_run`.
   - Every probe, sync and failure writes a hash-chained audit event.
 
+## Enterprise directory and Compliance Activity Feed (metadata only)
+
+**Decision (2026-12-07):** Peek reads Compliance **metadata only**, plus Enterprise members and RBAC groups. It never requests `read:compliance_user_data`, never stores chat messages, files or session transcripts, and never calls a Compliance `DELETE` endpoint. Docs checked 2026-12-07.
+
+**Two keys per Enterprise organization.** Anthropic does not let one key hold all of these scopes: a key for *all organizations* "can hold only Compliance API, group, and audit scopes", and `read:rbac_groups` needs such a key.
+
+| Key | Scopes | Peek reads |
+|---|---|---|
+| Usage and cost (`claude_enterprise`) | `read:analytics`, optionally `read:members` | Usage, cost, activity, seats; **members** (`GET /v1/organizations/users`) |
+| Compliance (`claude_compliance`) | `read:compliance_activities`, `read:rbac_groups`, `read:compliance_org_data` | **Groups** and **group members** (`/v1/organizations/rbac_groups…`), the **Activity Feed** (`/v1/compliance/activities`), the organization list |
+
+The Compliance API's own user and group-member lists need `read:compliance_user_data`, which also opens content, so Peek uses the Admin API equivalents instead.
+
+**Where it lands** (`connector_ingest_directory`; the financial `connector_ingest` is untouched):
+
+- `provider_member`, `provider_group`: the last complete listing. A member or group missing from a **complete** listing is marked `removed_at`, never deleted; an incomplete or failed pull removes no one.
+- `provider_group_membership`: who was in which group, with `valid_from` / `valid_to`. History is **observed**: the first observation may start at the API's added date; leaving and rejoining are dated to the sync that saw them.
+- `compliance_activity`: one row per Activity Feed record, append-only, deduplicated by activity ID. **Owners and admins only** can read it.
+- Members, group members and user actors resolve to people by email, like every other source.
+
+**The metadata allowlist** (`activityMetadata`, applied before anything leaves the sync):
+
+- Kept: `id`, `created_at`, `type`, the organization ID, the actor's type, ID and email, and **ID-valued** fields (keys ending `_id`, `_ids`, `_uuid`; values that look like provider IDs).
+- Dropped: everything else, such as chat titles, file names, setting values, IP addresses and user agents. Only the **names** of dropped fields are stored, in `dropped_fields`, so a new field can be reviewed without its value ever being kept. The sync also warns which field names it dropped.
+- The database enforces the same rule on `refs` (`refs_are_ids`), and the evidence file holds the filtered records only.
+
+**Activity Feed window.** Each sync reads from 7 days before the newest stored record (or 30 days back on the first sync) to now, because some events appear hours or days late. Overlap is harmless: records are deduplicated by ID.
+
+**Not verified on a real organization.** As with usage and cost, these endpoints have been exercised only against the mock. Specifically unconfirmed:
+
+- the pagination of `/rbac_groups/{id}/members` (the client accepts both `next_page` and `after_id`/`last_id`)
+- the full Activity record schema (670 activity types; the reference page could not be read in full), which is why unknown fields are dropped by default, not kept
+- that `after_id` pages forward through the newest-first feed, as it does on the Admin lists
+
+**Known limits.**
+
+- Membership history starts when Peek first syncs; earlier changes are not reconstructed.
+- The two connectors are separate provider accounts until linked by hand (the Enterprise analytics key cannot read the organization ID).
+- Activity records are not used for cost or attribution yet. They are stored for audit and adoption reporting.
+
 ## Security
 
 - **Keys are never stored.** The key is sent over TLS for each action and kept only in the page's memory.
@@ -124,7 +164,7 @@ The JSON report holds aggregates and provider IDs (workspace, API key, model); n
 - **Not read yet:**
   - the Claude Code Analytics API (per-user productivity on Console)
   - the Enterprise projects, skills, connectors and plugins endpoints
-  - the Compliance API
+  - Compliance content (chats, files, session transcripts): excluded by decision, not by gap
 - **Elsewhere or not available:**
   - Claude Team has no API: use the spend export.
   - Bedrock and Vertex usage is billed by the cloud, so it comes from FOCUS exports.
