@@ -34,7 +34,7 @@ CREATE FUNCTION dim_helpers.batch(sha text, workspaces text[]) RETURNS jsonb LAN
   SELECT jsonb_build_object(
     'manifest', jsonb_build_object('sha256', sha, 'period_start', '2026-10-01', 'period_end', '2026-10-31'),
     'family', 'anthropic_console',
-    'consumption', (SELECT jsonb_agg(jsonb_build_object(
+    'usage', (SELECT jsonb_agg(jsonb_build_object(
         'usage_date', '2026-10-03', 'tool', 'api', 'product', 'messages_api', 'model', 'claude-sonnet',
         'actor_subject', 'apikey_01' || w, 'actor_kind', 'api_key', 'input_tokens', 10, 'output_tokens', 1,
         'attrs', jsonb_build_object('workspace_id', w), 'dedupe_key', '2026-10-03|' || w))

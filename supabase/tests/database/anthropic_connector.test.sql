@@ -2,7 +2,7 @@
 BEGIN;
 CREATE EXTENSION IF NOT EXISTS pgtap WITH SCHEMA extensions;
 
-SELECT plan(24);
+SELECT plan(32);
 
 -- ---------------------------------------------------------------------------
 -- Fixtures
@@ -36,25 +36,43 @@ BEGIN
 END $$;
 GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA test_helpers TO anon, authenticated;
 
--- The batch the edge function sends (two analytics rows, one activity row, one summary).
-CREATE FUNCTION test_helpers.batch(sha text, alice_tokens int) RETURNS jsonb LANGUAGE sql AS $$
+-- The batch the edge function sends (mapping version 3): two primary usage rows,
+-- one cost row, one attribution row, one activity row, one summary, two checks.
+CREATE FUNCTION test_helpers.batch(sha text, chat_tokens int) RETURNS jsonb LANGUAGE sql AS $$
   SELECT jsonb_build_object(
     'family', 'claude_enterprise',
     'manifest', jsonb_build_object('sha256', sha, 'file_name', 'Anthropic API 2026-10-01 to 2026-10-31',
-                                   'period_start', '2026-10-01', 'period_end', '2026-10-31', 'row_count', 4),
-    'consumption', jsonb_build_array(
+                                   'period_start', '2026-10-01', 'period_end', '2026-10-31', 'row_count', 7),
+    'usage', jsonb_build_array(
+      jsonb_build_object('usage_date', '2026-10-03', 'tool', 'claude_app', 'product', 'chat', 'model', 'claude-sonnet',
+        'service_tier', 'standard', 'actor_email', null, 'actor_subject', null, 'actor_kind', null,
+        'input_tokens', chat_tokens, 'output_tokens', 50, 'consumed_quantity', (chat_tokens + 50)::text, 'consumed_unit', 'tokens',
+        'mapping_version', 3, 'attrs', '{}'::jsonb, 'dedupe_key', '2026-10-03|claude-sonnet|chat|||standard'),
+      jsonb_build_object('usage_date', '2026-10-03', 'tool', 'api', 'product', 'messages_api', 'model', 'claude-sonnet',
+        'service_tier', 'batch', 'actor_email', null, 'actor_subject', 'apikey_01SEARCH', 'actor_kind', 'api_key',
+        'input_tokens', 1000, 'output_tokens', 10, 'consumed_quantity', '1010', 'consumed_unit', 'tokens',
+        'mapping_version', 3, 'attrs', '{"api_key_id":"apikey_01SEARCH"}'::jsonb,
+        'dedupe_key', '2026-10-03|claude-sonnet|messages_api||apikey_01SEARCH|batch')),
+    'costs', jsonb_build_array(
+      jsonb_build_object('usage_date', '2026-10-03', 'model', 'claude-sonnet', 'product', 'messages_api', 'workspace_id', null,
+        'api_key_id', 'apikey_01SEARCH', 'service_tier', 'batch', 'cost_type', 'tokens', 'amount', '50.000000',
+        'list_amount', '100.000000', 'currency', 'USD', 'partial', false, 'mapping_version', 3,
+        'dedupe_key', '2026-10-03|claude-sonnet|messages_api||apikey_01SEARCH|batch|tokens')),
+    'attribution', jsonb_build_array(
       jsonb_build_object('usage_date', '2026-10-03', 'tool', 'claude_app', 'product', 'chat', 'model', 'claude-sonnet',
         'actor_email', 'Alice@Conn.test', 'actor_subject', 'alice@conn.test', 'actor_kind', 'user',
-        'input_tokens', alice_tokens, 'output_tokens', 50, 'consumed_quantity', (alice_tokens + 50)::text, 'consumed_unit', 'tokens',
-        'reported_cost', '0', 'reported_currency', 'USD', 'attrs', '{}'::jsonb, 'dedupe_key', '2026-10-03|alice'),
-      jsonb_build_object('usage_date', '2026-10-03', 'tool', 'api', 'product', 'messages_api', 'model', 'claude-sonnet',
-        'actor_email', null, 'actor_subject', 'apikey_01SEARCH', 'actor_kind', 'api_key',
-        'input_tokens', 1000, 'output_tokens', 10, 'consumed_quantity', '1010', 'consumed_unit', 'tokens',
-        'reported_cost', '50', 'reported_currency', 'USD', 'attrs', '{}'::jsonb, 'dedupe_key', '2026-10-03|apikey')),
+        'input_tokens', chat_tokens, 'output_tokens', 50, 'reported_cost', '0', 'reported_currency', 'USD',
+        'mapping_version', 3, 'attrs', '{"actor_type":"user_actor"}'::jsonb, 'dedupe_key', '2026-10-03|alice|claude-sonnet|chat||')),
     'activity', jsonb_build_array(
       jsonb_build_object('usage_date', '2026-10-03', 'tool', 'claude_app', 'product', 'all', 'actor_email', 'alice@conn.test',
         'actor_subject', 'alice@conn.test', 'actor_kind', 'user', 'messages', 12, 'attrs', '{}'::jsonb, 'dedupe_key', '2026-10-03|user_01ALICE')),
     'summaries', jsonb_build_array(jsonb_build_object('summary_date', '2026-10-03', 'metrics', jsonb_build_object('assigned_seat_count', 5))),
+    'checks', jsonb_build_array(
+      jsonb_build_object('check', 'cost_type_vs_combined', 'window_start', '2026-10-01', 'window_end', '2026-10-31',
+        'status', 'ok', 'groups_compared', 1, 'mismatch_count', 0, 'mismatches', '[]'::jsonb),
+      jsonb_build_object('check', 'actor_vs_primary', 'window_start', '2026-10-01', 'window_end', '2026-10-31',
+        'status', 'mismatch', 'groups_compared', 2, 'mismatch_count', 1,
+        'mismatches', '[{"key":"2026-10-03|claude-sonnet|chat||","measure":"input_tokens","expected":"100","actual":"90"}]'::jsonb)),
     'runs', jsonb_build_array(jsonb_build_object('adapter', 'analytics_usage', 'window_start', '2026-10-01', 'window_end', '2026-10-31',
                                                  'status', 'ok', 'pages', 1, 'rows_read', 2)),
     'complete_through', '2026-12-06T09:00:00Z');
@@ -91,32 +109,46 @@ SELECT throws_ok($$INSERT INTO public.connector (org_id, provider, family, name,
 
 SELECT is(public.connector_ingest('org_conn', current_setting('test.connector')::uuid, test_helpers.batch(repeat('1', 64), 100)) ->> 'status',
           'loaded', 'first sync loads');
-SELECT is((SELECT count(*) FROM public.consumption WHERE org_id = 'org_conn' AND source_kind = 'anthropic_analytics_api' AND superseded_by IS NULL),
-          2::bigint, 'two analytics rows');
+SELECT is((SELECT string_agg(service_tier, ',' ORDER BY service_tier) FROM public.consumption
+           WHERE org_id = 'org_conn' AND source_kind = 'anthropic_analytics_api' AND superseded_by IS NULL),
+          'batch,standard', 'two primary usage rows, each with its service tier');
 SELECT is((SELECT count(*) FROM public.consumption WHERE org_id = 'org_conn' AND source_kind = 'anthropic_enterprise_activity'),
           1::bigint, 'one activity row');
 SELECT is((SELECT p.email FROM public.consumption c JOIN public.identity i ON i.org_id = c.org_id AND i.id = c.identity_id
            JOIN public.person p ON p.org_id = i.org_id AND p.id = i.person_id
-           WHERE c.org_id = 'org_conn' AND c.dedupe_key = '2026-10-03|alice'), 'alice@conn.test', 'user rows match a person by email');
+           WHERE c.org_id = 'org_conn' AND c.dedupe_key = '2026-10-03|user_01ALICE'), 'alice@conn.test', 'user rows match a person by email');
 SELECT is((SELECT kind || ':' || external_subject FROM public.identity WHERE org_id = 'org_conn' AND subject_key = 'apikey_01search'),
           'api_key:apikey_01SEARCH', 'API keys are api_key principals and keep their case');
 SELECT is((SELECT count(*) FROM public.unmatched_identity WHERE org_id = 'org_conn'), 0::bigint, 'API keys are not listed as unmatched people');
 SELECT isnt((SELECT superseded_by FROM public.consumption WHERE org_id = 'org_conn' AND dedupe_key = 'file-row-1'), NULL,
-            'the API row supersedes the spend-export row for the same day and person');
+            'the Enterprise activity row supersedes the spend-export row for the same day and person');
+SELECT is((SELECT service_tier || '/' || cost_type || '/' || amount FROM public.cost_fact WHERE org_id = 'org_conn'),
+          'batch/tokens/50.000000', 'cost is stored per service tier and cost component');
 SELECT is((SELECT count(*) FROM public.charge WHERE org_id = 'org_conn'), 0::bigint, 'reported cost never creates charges');
+SELECT is((SELECT p.email FROM public.actor_attribution a JOIN public.principal i ON i.org_id = a.org_id AND i.id = a.principal_id
+           JOIN public.person p ON p.org_id = i.org_id AND p.id = i.person_id WHERE a.org_id = 'org_conn'),
+          'alice@conn.test', 'the actor pull lands in actor_attribution, matched to the person');
+SELECT is((SELECT string_agg(check_kind || ':' || status, ',' ORDER BY check_kind) FROM public.reconciliation_check WHERE org_id = 'org_conn'),
+          'actor_vs_primary:mismatch,cost_type_vs_combined:ok', 'reconciliation checks are recorded with their status');
 SELECT is((SELECT (metrics ->> 'assigned_seat_count')::int FROM public.analytics_daily_summary WHERE org_id = 'org_conn'), 5, 'summary stored');
 
 -- Same data again: unchanged, runs recorded as unchanged.
 SELECT is(public.connector_ingest('org_conn', current_setting('test.connector')::uuid, test_helpers.batch(repeat('1', 64), 100)) ->> 'status',
           'unchanged', 'identical data is recognised as unchanged');
 SELECT is((SELECT count(*) FROM public.sync_run WHERE org_id = 'org_conn' AND status = 'unchanged'), 1::bigint, 'unchanged run logged');
+SELECT is((SELECT count(*) FROM public.reconciliation_check WHERE org_id = 'org_conn'), 4::bigint, 'checks are recorded on every sync, even unchanged');
 
--- Revised data for alice: new revision, old row superseded.
-SELECT is((public.connector_ingest('org_conn', current_setting('test.connector')::uuid, test_helpers.batch(repeat('2', 64), 120)) ->> 'consumption_revised')::int,
-          1, 'one revised row');
-SELECT is((SELECT input_tokens FROM public.consumption WHERE org_id = 'org_conn' AND dedupe_key = '2026-10-03|alice' AND superseded_by IS NULL),
+-- Revised chat usage: new revision, old row superseded; attribution revised too.
+SELECT is((SELECT concat_ws('/', r ->> 'consumption_revised', r ->> 'attribution_revised', r ->> 'cost_unchanged')
+           FROM public.connector_ingest('org_conn', current_setting('test.connector')::uuid, test_helpers.batch(repeat('2', 64), 120)) AS t(r)),
+          '1/1/1', 'one revised usage row, one revised attribution row, cost unchanged');
+SELECT is((SELECT input_tokens FROM public.consumption WHERE org_id = 'org_conn'
+           AND dedupe_key = '2026-10-03|claude-sonnet|chat|||standard' AND superseded_by IS NULL),
           120::bigint, 'current row has the revised tokens');
-SELECT is((SELECT max(revision) FROM public.consumption WHERE org_id = 'org_conn' AND dedupe_key = '2026-10-03|alice'), 2, 'revision 2');
+SELECT is((SELECT max(revision) FROM public.actor_attribution WHERE org_id = 'org_conn'), 2, 'attribution revision 2');
+SELECT throws_ok($$SELECT public.connector_ingest('org_conn', current_setting('test.connector')::uuid,
+                     test_helpers.batch(repeat('3', 64), 1) || '{"consumption":[{"usage_date":"2026-10-03"}]}')$$,
+                 '22023', NULL, 'a batch in the version 2 shape is refused');
 
 -- ---------------------------------------------------------------------------
 -- 3. Isolation and the append-only log
@@ -124,12 +156,19 @@ SELECT is((SELECT max(revision) FROM public.consumption WHERE org_id = 'org_conn
 SELECT test_helpers.login('b2b2b2b2-0000-0000-0000-000000000001');
 SELECT is((SELECT count(*) FROM public.connector WHERE org_id = 'org_conn'), 0::bigint, 'outsiders see no connectors');
 SELECT is((SELECT count(*) FROM public.sync_run WHERE org_id = 'org_conn'), 0::bigint, 'outsiders see no sync runs');
+SELECT is((SELECT count(*) FROM public.actor_attribution WHERE org_id = 'org_conn')
+        + (SELECT count(*) FROM public.reconciliation_check WHERE org_id = 'org_conn'), 0::bigint,
+          'outsiders see no attribution or checks');
 
 SELECT test_helpers.login('a1a1a1a1-0000-0000-0000-000000000002');
 SELECT is((SELECT count(*) FROM public.connector WHERE org_id = 'org_conn'), 1::bigint, 'members can read their connectors');
 RESET ROLE;
 
 SELECT throws_ok($$UPDATE public.sync_run SET status = 'ok' WHERE org_id = 'org_conn'$$, '42501', NULL, 'sync_run is append-only');
+SELECT throws_ok($$UPDATE public.reconciliation_check SET status = 'ok' WHERE org_id = 'org_conn'$$, '42501', NULL,
+                 'reconciliation checks are append-only');
+SELECT throws_ok($$UPDATE public.actor_attribution SET input_tokens = 1 WHERE org_id = 'org_conn' AND superseded_by IS NULL$$,
+                 '23514', NULL, 'attribution rows can only be superseded');
 
 SELECT * FROM finish();
 ROLLBACK;

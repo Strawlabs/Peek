@@ -11,10 +11,17 @@ import {
   SyncInputError,
   buildQuery,
   centsToDollars,
+  centsToMicro,
   keyFingerprint,
   mergeUsageAndCost,
   planWindows,
+  primaryCostRows,
+  primaryUsageRows,
   probe,
+  reconcileAttribution,
+  reconcileCostTypes,
+  summarise,
+  validateOrganization,
   redact,
   syncRange,
   toolForProduct,
@@ -139,8 +146,8 @@ describe('client', () => {
       { starting_at: '2026-10-01T00:00:00Z', ending_at: '2026-10-11T00:00:00Z', time_bucket_width: '1d', limit: 3 },
       ANALYTICS_USAGE_COST_BETA,
     );
-    // 10 key days + 3 Claude Code days, no duplicates from the abandoned first pass.
-    expect(res.rows).toHaveLength(13);
+    // Without group_by each day is one row: 10 days, no duplicates from the abandoned first pass.
+    expect(res.rows).toHaveLength(10);
     expect(calls.filter((c) => !c.url.includes('page=')).length).toBe(2);
   });
 
@@ -231,6 +238,74 @@ describe('mergeUsageAndCost', () => {
   });
 });
 
+describe('primary pull and reconciliation', () => {
+  const at = (d: string) => ({ starting_at: `${d}T00:00:00Z`, ending_at: `${d.slice(0, 8)}${String(Number(d.slice(8)) + 1).padStart(2, '0')}T00:00:00Z` });
+  const g = { model: 'claude-x', product: 'messages_api', workspace_id: 'wrkspc_1', api_key_id: 'apikey_1', service_tier: 'standard' };
+  const cost = (amount: string, extra: Record<string, unknown> = {}, list?: string): CostRow =>
+    ({ ...at('2026-10-03'), group: { ...g, ...extra }, cost: { amount, list_amount: list ?? amount, currency: 'USD' } }) as CostRow;
+  const W: [string, string] = ['2026-10-01', '2026-10-31'];
+
+  it('reads cent strings into exact micro-cents', () => {
+    expect(centsToMicro('41280.000000')).toBe(41_280_000_000n);
+    expect(centsToMicro('-0.5')).toBe(-500_000n);
+    expect(centsToMicro('0.000001')).toBe(1n);
+    expect(centsToMicro('1.1234567')).toBeNull();
+    expect(centsToMicro('1e3')).toBeNull();
+    expect(centsToMicro(null)).toBeNull();
+  });
+
+  it('accepts components that add up exactly, even where floating point would not', () => {
+    const typed = [cost('0.100000', { cost_type: 'tokens' }), cost('0.200000', { cost_type: 'web_search' })];
+    expect(0.1 + 0.2).not.toBe(0.3);
+    expect(reconcileCostTypes(typed, [cost('0.300000')], W)).toMatchObject({ status: 'ok', groups_compared: 1, mismatch_count: 0 });
+  });
+
+  it('flags every way the components and the combined cost can disagree', () => {
+    const r = reconcileCostTypes(
+      [cost('1', { cost_type: 'tokens' }, '2'), cost('5', {}), cost('7', { cost_type: 'tokens', service_tier: 'batch' })],
+      [cost('1', {}, '3'), cost('1', {}, '3'), cost('4', { cost_type: 'tokens', api_key_id: 'apikey_2' })],
+      W);
+    expect(r.status).toBe('mismatch');
+    expect(r.mismatches.map((m) => m.measure).sort()).toEqual(['amount', 'cost_type', 'cost_type', 'duplicate_group', 'list_amount']);
+    // The batch group appears only in the typed pull: its amount has nothing to reconcile with.
+    expect(r.mismatches.find((m) => m.measure === 'amount')).toMatchObject({ expected: null, actual: '7.000000' });
+  });
+
+  it('keeps batch and standard in separate primary rows', () => {
+    const rows = primaryCostRows([cost('3', { cost_type: 'tokens' }), cost('2', { cost_type: 'tokens', service_tier: 'batch' })], { dataRefreshedAt: null });
+    expect(rows.map((r) => [r.service_tier, r.cost_type, r.amount])).toEqual([['batch', 'tokens', '0.02'], ['standard', 'tokens', '0.03']]);
+    expect(new Set(rows.map((r) => r.dedupe_key)).size).toBe(2);
+    expect(() => primaryCostRows([cost('3')], { dataRefreshedAt: null })).toThrow(/cost_type/);
+  });
+
+  it('makes the API key the principal of primary usage, and no one when there is none', () => {
+    const u = (key: string | null) => ({ ...at('2026-10-03'), group: { ...g, api_key_id: key },
+      usage: { uncached_input_tokens: 10, output_tokens: 2, cache_read_input_tokens: 0, requests: 1 } }) as unknown as UsageRow;
+    const rows = primaryUsageRows([u('apikey_1'), u(null)], { family: 'anthropic_console', dataRefreshedAt: null });
+    expect(rows.map((r) => [r.actor_kind, r.actor_subject, r.service_tier])).toEqual(
+      expect.arrayContaining([['api_key', 'apikey_1', 'standard'], [null, null, 'standard']]));
+    expect(rows.every((r) => r.actor_email === null && r.reported_cost === null)).toBe(true);
+  });
+
+  it('compares the actor pull with the primary pull on the dimensions they share', () => {
+    const usage = (tokens: number, extra: Record<string, unknown> = {}) => ({ ...at('2026-10-03'), group: { ...g, ...extra },
+      usage: { uncached_input_tokens: tokens, output_tokens: 1, requests: 1 } }) as unknown as UsageRow;
+    // Primary: standard + batch for one key. Actor: two people whose sums match.
+    const primary = { usage: [usage(60), usage(40, { service_tier: 'batch' })], combinedCost: [cost('6'), cost('4', { service_tier: 'batch' })] };
+    const people = (a: number, b: number, ca: string) => ({
+      usage: [usage(a, { service_tier: undefined, actor: { type: 'user_actor', email_address: 'a@x.test' } }),
+              usage(b, { service_tier: undefined, actor: { type: 'user_actor', email_address: 'b@x.test' } })],
+      cost: [cost(ca, { service_tier: undefined, actor: { type: 'user_actor', email_address: 'a@x.test' } }),
+             cost('5', { service_tier: undefined, actor: { type: 'user_actor', email_address: 'b@x.test' } })],
+    });
+    expect(reconcileAttribution(primary, people(70, 30, '5'), W)).toMatchObject({ status: 'ok', groups_compared: 1 });
+    const gap = reconcileAttribution(primary, people(70, 20, '4'), W);
+    expect(gap.status).toBe('mismatch');
+    expect(gap.mismatches.map((m) => [m.measure, m.expected, m.actual])).toEqual(
+      expect.arrayContaining([['uncached_input_tokens', '100', '90'], ['amount', '10.000000', '9.000000']]));
+  });
+});
+
 describe('probe and sync against the mock', () => {
   it('detects a Console org and its capabilities', async () => {
     const { impl } = mockFetch();
@@ -256,30 +331,81 @@ describe('probe and sync against the mock', () => {
     expect(p.capabilities.find((c) => c.adapter === 'analytics_usage')?.note).toMatch(/read:analytics/);
   });
 
-  it('syncs October for a Console org: $1,000.00 reported, matching the invoice API line', async () => {
-    const { impl } = mockFetch();
+  it('syncs October for a Console org: $1,000.00 in cost cells that keep every pricing dimension', async () => {
+    const { impl, calls } = mockFetch();
     const r = await syncRange(client(CONSOLE_KEY, impl), 'anthropic_console', '2026-10-01', '2026-10-31', TODAY);
     expect(r.runs.every((x) => x.status === 'ok')).toBe(true);
-    const keyRows = r.consumption.filter((c) => c.actor_kind === 'api_key');
-    expect(keyRows).toHaveLength(20);
-    const totalCents = r.consumption.reduce((s, c) => s + Math.round(Number(c.reported_cost ?? 0) * 100), 0);
-    expect(totalCents).toBe(100_000);
-    expect(new Set(r.consumption.map((c) => c.tool))).toEqual(new Set(['api']));
-    expect(r.consumption.find((c) => c.actor_email === 'bob@acme.test')).toMatchObject({ product: 'claude_code', tool: 'api' });
-    expect(new Set(r.consumption.map((c) => c.dedupe_key)).size).toBe(r.consumption.length);
+    expect(r.checks.map((c) => `${c.check}:${c.status}`)).toEqual(['cost_type_vs_combined:ok', 'actor_vs_primary:ok']);
+    // Five pulls, each grouped within the API's limit of 5 (cost_type not counted).
+    const groupings = calls.filter((c) => c.url.includes('/analytics/') && !c.url.includes('page='))
+      .map((c) => new URL(c.url).searchParams.getAll('group_by[]').join(','));
+    expect(groupings).toEqual([
+      'model,product,workspace_id,api_key_id,service_tier',
+      'model,product,workspace_id,api_key_id,service_tier,cost_type',
+      'model,product,workspace_id,api_key_id,service_tier',
+      'actor,model,product,workspace_id,api_key_id',
+      'actor,model,product,workspace_id,api_key_id',
+    ]);
+    // Money: exact, from the cost_type rows, in native currency.
+    const total = r.costs.reduce((s, c) => s + (centsToMicro(c.amount) ?? 0n), 0n);
+    expect(total).toBe(1_000n * 1_000_000n); // $1,000.00 as micro-dollars
+    expect(new Set(r.costs.map((c) => c.currency))).toEqual(new Set(['USD']));
+    expect(new Set(r.costs.map((c) => `${c.service_tier}/${c.cost_type}`))).toEqual(new Set(['standard/tokens', 'standard/web_search', 'batch/tokens']));
+    // Batch and standard usage on the same day, model and key never share a cell.
+    const oct3 = r.costs.filter((c) => c.usage_date === '2026-10-03' && c.cost_type === 'tokens');
+    expect(oct3.map((c) => [c.service_tier, c.amount])).toEqual(expect.arrayContaining([['standard', '30'], ['batch', '18']]));
+    expect(new Set(r.costs.map((c) => c.dedupe_key)).size).toBe(r.costs.length);
+    // Usage: no person in the primary pull; the tier is kept.
+    expect(r.usage.every((u) => u.actor_email === null && u.service_tier)).toBe(true);
+    expect(r.usage.filter((u) => u.actor_kind === 'api_key')).toHaveLength(40);
+    expect(new Set(r.usage.map((u) => u.dedupe_key)).size).toBe(r.usage.length);
+    // Attribution: the actor pull, kept apart.
+    expect(r.attribution.find((c) => c.actor_email === 'bob@acme.test')).toMatchObject({ product: 'claude_code', tool: 'api' });
+    expect(r.attribution.every((a) => a.attrs.source === 'anthropic_actor_attribution')).toBe(true);
     expect(r.complete_through).toBe('2026-12-06T09:00:00.000Z');
     expect(r.activity).toHaveLength(0);
   });
 
-  it('syncs October for an Enterprise org with activity and summaries', async () => {
+  it('syncs October for an Enterprise org: cost by tier, people only in attribution', async () => {
     const { impl } = mockFetch();
     const r = await syncRange(client(ENTERPRISE_KEY, impl), 'claude_enterprise', '2026-10-01', '2026-10-31', TODAY);
-    expect(r.consumption.every((c) => c.tool === 'claude_app')).toBe(true);
-    expect(r.consumption.filter((c) => c.reported_cost !== '0').map((c) => [c.actor_email, c.reported_cost])).toEqual([['contractor@other.test', '2.75']]);
+    expect(r.checks.every((c) => c.status === 'ok')).toBe(true);
+    expect(r.usage.every((c) => c.tool === 'claude_app' && c.actor_email === null)).toBe(true);
+    expect(r.costs.filter((c) => c.amount !== '0').map((c) => c.amount)).toEqual(['2.75']);
+    expect(r.attribution.filter((c) => c.reported_cost !== '0').map((c) => [c.actor_email, c.reported_cost])).toEqual([['contractor@other.test', '2.75']]);
     expect(r.activity.length).toBeGreaterThan(0);
     expect(r.activity.find((a) => a.actor_email === 'bob@acme.test')?.attrs.claude_code).toMatchObject({ commits: 2, lines_added: 180 });
     expect(r.summaries).toHaveLength(31);
     expect(r.warnings.join(' ')).toMatch(/Seat fees come from invoices/);
+  });
+
+  it('withholds cost, with evidence, when cost_type components do not add up to the combined cost', async () => {
+    const { impl } = mockFetch();
+    const r = await syncRange(client('sk-ant-admin01-demo-console.fault-mismatch', impl), 'anthropic_console', '2026-10-01', '2026-10-31', TODAY);
+    const check = r.checks.find((c) => c.check === 'cost_type_vs_combined')!;
+    // The mock adds one cent to one group on each of the 24 days with cost.
+    expect(check).toMatchObject({ status: 'mismatch', mismatch_count: 24 });
+    for (const m of check.mismatches) {
+      expect(m.measure).toBe('amount');
+      expect(centsToMicro(m.expected)! - centsToMicro(m.actual)!).toBe(1_000_000n); // one cent, in micro-cents
+    }
+    expect(r.costs).toHaveLength(0);
+    expect(r.usage.length).toBeGreaterThan(0);
+    expect(r.runs.find((x) => x.adapter === 'analytics_cost')).toMatchObject({ status: 'failed', error: { kind: 'reconciliation_mismatch' } });
+    expect(r.warnings.join(' ')).toMatch(/was not loaded: the cost_type breakdown does not reconcile/);
+  });
+
+  it('keeps attribution that does not reconcile, but only as a warning, never touching cost', async () => {
+    const { impl } = mockFetch();
+    const r = await syncRange(client('sk-ant-admin01-demo-console.fault-actorgap', impl), 'anthropic_console', '2026-10-01', '2026-10-31', TODAY);
+    expect(r.checks.find((c) => c.check === 'cost_type_vs_combined')?.status).toBe('ok');
+    const check = r.checks.find((c) => c.check === 'actor_vs_primary')!;
+    expect(check.status).toBe('mismatch');
+    expect(new Set(check.mismatches.map((m) => m.measure))).toContain('uncached_input_tokens');
+    expect(r.costs.reduce((s, c) => s + (centsToMicro(c.amount) ?? 0n), 0n)).toBe(1_000n * 1_000_000n);
+    expect(r.attribution.some((a) => a.actor_email === 'bob@acme.test')).toBe(false);
+    expect(r.runs.every((x) => x.status === 'ok')).toBe(true);
+    expect(r.warnings.join(' ')).toMatch(/kept as supplementary data only/);
   });
 
   it('records a failed adapter but keeps the others', async () => {
@@ -287,9 +413,19 @@ describe('probe and sync against the mock', () => {
     const c = new AnthropicAdminClient({ credential: { type: 'api_key', value: CONSOLE_KEY }, baseUrl: 'https://mock.anthropic.test', fetchImpl: impl, sleep: async () => {}, maxRetries: 1 });
     const r = await syncRange(c, 'anthropic_console', '2026-10-01', '2026-10-05', TODAY);
     expect(r.runs.find((x) => x.adapter === 'analytics_cost')).toMatchObject({ status: 'failed', error: { kind: 'server_error' } });
-    expect(r.consumption.length).toBeGreaterThan(0);
-    expect(r.consumption.every((x) => x.reported_cost === null)).toBe(true);
-    expect(r.warnings.join(' ')).toMatch(/no reported cost/);
+    expect(r.usage.length).toBeGreaterThan(0);
+    expect(r.costs).toHaveLength(0);
+    expect(r.checks.map((x) => x.status)).toEqual(['not_run', 'not_run']);
+    expect(r.warnings.join(' ')).toMatch(/the cost pull failed/);
+  });
+
+  it('does not load cost it cannot verify when only the combined pull fails', async () => {
+    const { impl } = mockFetch([(url) => (url.includes('/analytics/cost') && !url.includes('cost_type') && url.includes('service_tier')
+      ? new Response('{"error":{"message":"boom"}}', { status: 500 }) : undefined)]);
+    const c = new AnthropicAdminClient({ credential: { type: 'api_key', value: CONSOLE_KEY }, baseUrl: 'https://mock.anthropic.test', fetchImpl: impl, sleep: async () => {}, maxRetries: 1 });
+    const r = await syncRange(c, 'anthropic_console', '2026-10-01', '2026-10-05', TODAY);
+    expect(r.runs.find((x) => x.adapter === 'analytics_cost')).toMatchObject({ status: 'failed', error: { kind: 'unverified' } });
+    expect(r.costs).toHaveLength(0);
   });
 
   it('stops on a bad credential instead of recording empty data', async () => {
@@ -298,10 +434,53 @@ describe('probe and sync against the mock', () => {
   });
 });
 
+describe('real-organization validation report', () => {
+  it('passes both validations on consistent data and reports attribution coverage', async () => {
+    const { impl, calls } = mockFetch();
+    const v = await validateOrganization(client(CONSOLE_KEY, impl), '2026-10-01', '2026-10-31', TODAY, NOW);
+    expect(calls.every((c) => c.headers['x-api-key'] === CONSOLE_KEY)).toBe(true);
+    expect(v.validation_1_cost_type_reconciles.verdict).toBe('pass');
+    expect(v.validation_2_actor_reconciles.verdict).toBe('pass');
+    expect(v.totals.combined_cents).toEqual({ USD: '100000.000000' });
+    expect(v.attribution.keyless_tokens_attributed_to_users).toBe(v.attribution.primary_tokens_without_api_key);
+    expect(v.findings).toEqual([]);
+    const text = summarise(v);
+    expect(text).toMatch(/1\. cost_type components reconcile with the combined cost: PASS/);
+    expect(JSON.stringify(v)).not.toMatch(/@acme\.test|sk-ant-/);
+  });
+
+  it('fails validation 1 with the mismatching groups as evidence', async () => {
+    const { impl } = mockFetch();
+    const v = await validateOrganization(client('sk-ant-admin01-demo-console.fault-mismatch', impl), '2026-10-01', '2026-10-31', TODAY, NOW);
+    expect(v.validation_1_cost_type_reconciles.verdict).toBe('fail');
+    expect(v.validation_1_cost_type_reconciles.windows[0].mismatches.length).toBeGreaterThan(0);
+  });
+
+  it('raises undocumented values and negative amounts as findings with their impact', async () => {
+    const { impl } = mockFetch([(url) => {
+      if (!url.includes('/analytics/cost') || !url.includes('cost_type')) return undefined;
+      const res = handleMockRequest(url, { 'x-api-key': CONSOLE_KEY, 'anthropic-version': ANTHROPIC_VERSION, 'anthropic-beta': ANALYTICS_USAGE_COST_BETA }, NOW);
+      const body = res.body as { data: Array<{ group: Record<string, unknown>; cost: Record<string, unknown> }> };
+      body.data[0].group.service_tier = 'priority_reserved';
+      body.data[1].cost.amount = '-5.000000';
+      return new Response(JSON.stringify(body), { status: res.status });
+    }]);
+    const v = await validateOrganization(client(CONSOLE_KEY, impl), '2026-10-01', '2026-10-31', TODAY, NOW);
+    const names = v.findings.map((f) => f.assumption);
+    expect(names).toContain('service_tier is one of the documented values');
+    expect(names).toContain('amounts are non-negative (negatives are not documented)');
+    expect(v.findings.find((f) => f.assumption.startsWith('service_tier'))?.examples).toEqual(['priority_reserved']);
+    // The altered rows no longer add up, so cost is withheld and validation 1 fails.
+    expect(v.validation_1_cost_type_reconciles.verdict).toBe('fail');
+  });
+});
+
 describe('dimension registry', () => {
   // The registry migration is the source of truth for which attrs keys may be written.
-  const sql = readFileSync(new URL('../../../supabase/migrations/20261224000000_dimension_registry.sql', import.meta.url), 'utf8');
-  const registered = new Set([...sql.matchAll(/'usage_fact', 'attrs:([a-z0-9_]+)/g)].map((m) => m[1]));
+  const sql = ['20261224000000_dimension_registry.sql', '20261225000000_normaliser_v3.sql']
+    .map((f) => readFileSync(new URL(`../../../supabase/migrations/${f}`, import.meta.url), 'utf8')).join('\n');
+  const keys = (grain: string) => new Set([...sql.matchAll(new RegExp(`'${grain}', 'attrs:([a-z0-9_]+)`, 'g'))].map((m) => m[1]));
+  const registered = { usage: keys('usage_fact'), attribution: keys('actor_attribution') };
   // connector_ingest adds this one to every row.
   const addedByIngest = ['connector_id'];
 
@@ -317,15 +496,22 @@ describe('dimension registry', () => {
       user: { id: 'user_x', email_address: 'x@acme.test' }, web_search_count: 3, rbac_group_name: 'Eng',
       claude_code_metrics: { core_metrics: { commit_count: 1 }, tool_actions: { edit: { accepted_count: 1, rejected_count: 0 } } },
     } as never]);
-    const rows = [...consoleSync.consumption, ...enterpriseSync.consumption, ...enterpriseSync.activity, ...edge, ...activity];
-    const written = new Set(rows.flatMap((r) => Object.keys(r.attrs)));
-    expect([...written].sort()).toEqual(expect.arrayContaining(['actor_deleted', 'claude_code', 'partial', 'rbac_group_name', 'usage_missing', 'web_search_count']));
-    const missing = [...written, ...addedByIngest].filter((k) => !registered.has(k));
-    expect(missing).toEqual([]);
+    const usageRows = [...consoleSync.usage, ...enterpriseSync.usage, ...enterpriseSync.activity, ...activity];
+    const usageKeys = new Set(usageRows.flatMap((r) => Object.keys(r.attrs)));
+    expect([...usageKeys].sort()).toEqual(expect.arrayContaining(['claude_code', 'rbac_group_name', 'web_search_count']));
+    expect([...usageKeys, ...addedByIngest].filter((k) => !registered.usage.has(k))).toEqual([]);
+    // Attribution rows: workspace_id and api_key_id become columns at ingest.
+    const attrKeys = new Set([...consoleSync.attribution, ...enterpriseSync.attribution, ...edge].flatMap((r) => Object.keys(r.attrs)));
+    expect([...attrKeys].sort()).toEqual(expect.arrayContaining(['actor_deleted', 'partial', 'usage_missing']));
+    expect([...attrKeys].filter((k) => !['workspace_id', 'api_key_id'].includes(k) && !registered.attribution.has(k))).toEqual([]);
   });
 
   it('stamps the mapping version the registry describes', () => {
-    expect(sql).toContain(`'anthropic_analytics_api', ${MAPPING_VERSION},`);
-    expect(sql).toContain(`'anthropic_enterprise_activity', ${MAPPING_VERSION},`);
+    expect(MAPPING_VERSION).toBe(3);
+    expect(sql).toContain(`('anthropic_analytics_api', ${MAPPING_VERSION}, 'group.service_tier', 'service_tier'`);
+    expect(sql).toContain(`('anthropic_analytics_api', ${MAPPING_VERSION}, 'group.cost_type',    'cost_type'`);
+    expect(sql).toContain(`('anthropic_actor_attribution', ${MAPPING_VERSION}, 'group.actor',`);
+    // Activity carries version 2 mappings forward to version 3.
+    expect(sql).toMatch(/SELECT source_kind, 3, source_path[\s\S]+WHERE mapping_version = 2/);
   });
 });

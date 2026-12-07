@@ -23,9 +23,17 @@ interface ActionResult {
   capabilities?: Capability[]; data_refreshed_at?: string | null;
   status?: string; complete_through?: string | null; runs?: AdapterRun[]; warnings?: string[];
   window_start?: string; window_end?: string;
-  rows?: { consumption: number; activity: number; summaries: number };
+  rows?: { usage: number; costs: number; attribution: number; activity: number; summaries: number };
+  checks?: CheckResult[];
   [key: string]: unknown;
 }
+interface CheckResult {
+  check: string; window_start: string; window_end: string; status: string; mismatch_count: number; note: string | null;
+}
+const CHECK_LABELS: Record<string, string> = {
+  cost_type_vs_combined: 'Cost components add up to the combined cost',
+  actor_vs_primary: 'Actor attribution adds up to the primary pull',
+};
 interface ConnectorRow {
   id: string; name: string; family: string; key_fingerprint: string; status: string;
   last_probe_at: string | null; last_sync_at: string | null; complete_through: string | null; capabilities: Capability[];
@@ -36,7 +44,10 @@ interface SyncRunRow {
 
 const ADAPTER_LABELS: Record<string, string> = {
   analytics_usage: 'Usage (tokens, requests)',
-  analytics_cost: 'Cost (USD, reported)',
+  analytics_cost: 'Cost by component (USD, reported)',
+  analytics_cost_combined: 'Combined cost (check only)',
+  actor_usage: 'Usage by actor (attribution only)',
+  actor_cost: 'Cost by actor (attribution only)',
   enterprise_activity: 'Enterprise user activity',
   enterprise_summaries: 'Enterprise seats and active users',
   organization_info: 'Organization name',
@@ -52,9 +63,12 @@ const STATUS_LABELS: Record<string, { text: string; tone: string }> = {
   unchanged: { text: 'Unchanged', tone: 'text-on-surface-variant' },
   connected: { text: 'Connected', tone: 'text-emerald-400' },
   limited: { text: 'Limited', tone: 'text-amber-300' },
+  mismatch: { text: 'Does not reconcile', tone: 'text-rose-400' },
+  not_run: { text: 'Not run', tone: 'text-amber-300' },
 };
 const FAMILY_LABELS: Record<string, string> = { anthropic_console: 'Claude Console (API)', claude_enterprise: 'Claude Enterprise' };
-const SUMMARY_KEYS = ['consumption_new', 'consumption_unchanged', 'consumption_revised', 'export_rows_superseded', 'new_unmatched_identities', 'summary_days'];
+const SUMMARY_KEYS = ['consumption_new', 'consumption_unchanged', 'consumption_revised', 'cost_new', 'cost_unchanged', 'cost_revised',
+  'attribution_new', 'attribution_revised', 'older_mapping_superseded', 'export_rows_superseded', 'new_unmatched_identities', 'summary_days'];
 
 function previousMonth(): { start: string; end: string } {
   const now = new Date();
@@ -244,7 +258,9 @@ export const AnthropicConnectScreen: React.FC = () => {
             <>
               <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
                 <Stat label="Period" value={`${r.window_start} → ${r.window_end}`} />
-                <Stat label="Usage rows" value={r.rows?.consumption ?? 0} />
+                <Stat label="Usage rows" value={r.rows?.usage ?? 0} />
+                <Stat label="Cost rows" value={r.rows?.costs ?? 0} />
+                {r.rows?.attribution ? <Stat label="Attribution rows" value={r.rows.attribution} /> : null}
                 {r.rows?.activity ? <Stat label="Activity rows" value={r.rows.activity} /> : null}
                 {r.rows?.summaries ? <Stat label="Seat summary days" value={r.rows.summaries} /> : null}
                 <Stat label="Complete through" value={fmtTime(r.complete_through ?? null)} />
@@ -256,6 +272,26 @@ export const AnthropicConnectScreen: React.FC = () => {
                 <p className="text-body-sm text-on-surface-variant">Anthropic returned exactly the same data as the last sync, so nothing changed.</p>
               )}
               <RunTable runs={r.runs ?? []} />
+              {(r.checks ?? []).length > 0 && (
+                <table className="w-full text-body-sm">
+                  <thead className="text-xs uppercase text-outline">
+                    <tr><th className="text-left py-2">Reconciliation</th><th className="text-left">Window</th><th className="text-left">Result</th></tr>
+                  </thead>
+                  <tbody>
+                    {(r.checks ?? []).map((c) => (
+                      <tr key={`${c.check}-${c.window_start}`} className="border-t border-outline-variant/30">
+                        <td className="py-2 text-on-surface">{CHECK_LABELS[c.check] ?? c.check}</td>
+                        <td className="text-xs text-on-surface-variant">{c.window_start} → {c.window_end}</td>
+                        <td className={`font-bold ${STATUS_LABELS[c.status]?.tone ?? ''}`}>
+                          {STATUS_LABELS[c.status]?.text ?? c.status}
+                          {c.mismatch_count ? ` (${c.mismatch_count})` : ''}
+                          {c.note ? <span className="block text-xs font-normal text-on-surface-variant">{c.note}</span> : null}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              )}
               {(r.warnings ?? []).length > 0 && (
                 <ul className="space-y-1 text-body-sm text-amber-300">
                   {(r.warnings ?? []).map((w, i) => <li key={i}>{w}</li>)}

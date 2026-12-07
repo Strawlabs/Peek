@@ -184,15 +184,18 @@ Deno.serve(async (req: Request) => {
         sync_id: syncId,
         family: result.family,
         manifest: {
-          schema_version: 'anthropic.analytics.v1',
+          schema_version: 'anthropic.analytics.v3',
           file_name: `Anthropic API ${result.window_start} to ${result.window_end}`,
           storage_path: path, sha256: contentSha, byte_size: bytes.byteLength,
-          row_count: result.consumption.length + result.activity.length + result.summaries.length,
+          row_count: result.usage.length + result.costs.length + result.attribution.length + result.activity.length + result.summaries.length,
           period_start: result.window_start, period_end: result.window_end,
         },
-        consumption: result.consumption,
+        usage: result.usage,
+        costs: result.costs,
+        attribution: result.attribution,
         activity: result.activity,
         summaries: result.summaries,
+        checks: result.checks,
         runs: result.runs,
         complete_through: result.complete_through,
         warnings: result.warnings,
@@ -206,7 +209,10 @@ Deno.serve(async (req: Request) => {
       ...(data as Record<string, unknown>),
       connector_id: connectorId, family: result.family, window_start: result.window_start, window_end: result.window_end,
       complete_through: result.complete_through, runs: result.runs, warnings: result.warnings,
-      rows: { consumption: result.consumption.length, activity: result.activity.length, summaries: result.summaries.length },
+      rows: { usage: result.usage.length, costs: result.costs.length, attribution: result.attribution.length,
+              activity: result.activity.length, summaries: result.summaries.length },
+      checks: result.checks.map(({ check, window_start, window_end, status, mismatch_count, note }) =>
+        ({ check, window_start, window_end, status, mismatch_count, note })),
     }, 200);
   } catch (e) {
     if (e instanceof SyncInputError) return json({ error: e.message }, 400);
