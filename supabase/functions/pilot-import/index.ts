@@ -6,7 +6,8 @@
 // owner/admin check decide what they may do; the service role is never used.
 //
 // POST multipart/form-data: org_id, kind (SourceKind), file, [sheet]
-// Load invoices first: usage and seat files are refused for vendors with no invoice.
+// Load invoices before usage files: usage is refused for vendors with no invoice. Seat
+// inventory may load first (it is not money) and feeds the estimated seats of the spend view.
 
 // @ts-ignore Deno resolves URL imports
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';

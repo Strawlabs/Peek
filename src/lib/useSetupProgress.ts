@@ -43,9 +43,11 @@ export function useSetupProgress(orgId: string, refreshKey: unknown = 0) {
 
   const current = state && state.orgId === orgId ? state : null;
   const steps: SetupStep[] = [
-    { id: 'invoices', label: 'Upload invoices', hint: 'The invoice is the authority for money', screen: 'pilot-import', done: !!current?.kinds.has('generic_invoice_csv') },
-    { id: 'seats', label: 'Add seat inventory', hint: 'Who holds which seat, by team', screen: 'pilot-import', done: !!current?.kinds.has('seat_inventory_csv') },
-    { id: 'usage', label: 'Add usage', hint: 'Sync Anthropic or upload usage exports', screen: 'anthropic-connect', done: USAGE_KINDS.some((k) => current?.kinds.has(k)) },
+    // Day one first: usage and seats give an early (provisional / estimated) view;
+    // the invoice then replaces it and is the authority for money.
+    { id: 'usage', label: 'Add usage', hint: 'Sync Anthropic for provisional spend from day one', screen: 'anthropic-connect', done: USAGE_KINDS.some((k) => current?.kinds.has(k)) },
+    { id: 'seats', label: 'Add seat inventory', hint: 'Who holds which seat, by team; can load before invoices', screen: 'pilot-import', done: !!current?.kinds.has('seat_inventory_csv') },
+    { id: 'invoices', label: 'Upload invoices', hint: 'Replaces the early figures; the authority for money', screen: 'pilot-import', done: !!current?.kinds.has('generic_invoice_csv') },
     { id: 'verify', label: 'Verify spend', hint: 'Reconcile, attribute and measure cost per outcome', screen: 'pilot-report', done: !!current?.verified },
   ];
   return {

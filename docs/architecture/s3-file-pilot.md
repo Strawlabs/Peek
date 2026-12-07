@@ -50,7 +50,7 @@ The RPCs also check both before returning, so the analyst gets a readable error.
 
 `supabase/functions/pilot-import` takes `multipart/form-data` (`org_id`, `kind`, `file`, optional `sheet`). It stores the original in `pilot-files` and calls `pilot_ingest`, all as the caller.
 
-**Invoices load first and are the authority.** `pilot_ingest` refuses a usage or seat file for a vendor with no invoice loaded. Re-loading an invoice number is refused: changes arrive as `Correction` lines (`corrects_invoice_number` and `corrects_line_number`) on a later invoice.
+**Invoices are the authority.** `pilot_ingest` refuses a usage file for a vendor with no invoice loaded. A seat inventory may load first (since `20261227000000_early_spend_view.sql`): the vendor's first invoice adopts its billing account. See [early-spend-view.md](early-spend-view.md). Re-loading an invoice number is refused: changes arrive as `Correction` lines (`corrects_invoice_number` and `corrects_line_number`) on a later invoice.
 
 ### Assignment v0 (`run_assignment_v0(org, period_start, period_end)`, `assign-v0.1`)
 For each charge on an invoice whose billing period starts in the range:

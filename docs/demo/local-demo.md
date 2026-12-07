@@ -88,6 +88,18 @@ Steps:
 
 The Enterprise sync takes about 40 seconds, because it stays under Anthropic's 60 requests a minute.
 
+## 5c. Spend overview before the invoice (optional)
+To see early figures, start from a fresh `supabase db reset` and change the order:
+1. **Anthropic:** sync `sk-ant-admin01-demo-console` for 2026-10-01 to 2026-10-31.
+2. **Upload files → Seat inventory:** the seat file loads without an invoice.
+3. **Verify → Spend overview**, month October 2026:
+   - **Provisional** usage of $1,000.00, from the cost API.
+   - **Estimated** seats, not priced yet.
+4. **Add price:** for example $30 for Anthropic `claude_app` Enterprise, basis *contract*, with a source note. The seats become **Estimated** and the snapshot list keeps both versions.
+5. **Upload files → Invoices:** the overview now shows billed lines only ($1,290.00 for Anthropic), and *Early view against the invoice* records the difference for each category.
+
+See [early-spend-view.md](../architecture/early-spend-view.md) for the rules.
+
 ## 6. Build the report
 Open **Verify → Spend verification**, enter the business outcome ("tickets resolved", 400) and click **Run verification**. The period defaults to the invoices' period, 2026-10-01 to 2026-10-31, and a blank team means the whole org. You should see:
 - **Totals:** invoice total 1,390.00, and charges 1,390.00, which match to the cent.

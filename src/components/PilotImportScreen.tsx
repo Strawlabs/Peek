@@ -12,8 +12,8 @@ import { btn, table } from './ui/styles';
 // Owners and admins only (the function and RLS enforce this too).
 
 const SOURCES = [
-  { kind: 'generic_invoice_csv', label: 'Invoices', hint: 'Load first: the invoice is the authority for money.', optional: false },
-  { kind: 'seat_inventory_csv', label: 'Seat inventory', hint: 'People, teams and who holds which seat (CSV or XLSX).', optional: false },
+  { kind: 'generic_invoice_csv', label: 'Invoices', hint: 'The authority for money. Usage exports need it first; seat lists do not.', optional: false },
+  { kind: 'seat_inventory_csv', label: 'Seat inventory', hint: 'People, teams and who holds which seat (CSV or XLSX). Can load before invoices for estimated seats.', optional: false },
   { kind: 'claude_team_spend_csv', label: 'Claude Team spend', hint: 'Settings > Analytics > Export spend report.', optional: true },
   { kind: 'chatgpt_workspace_users_csv', label: 'ChatGPT workspace users', hint: 'Admin console > Usage > Export, daily cadence.', optional: true },
 ] as const;

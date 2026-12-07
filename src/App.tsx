@@ -21,6 +21,7 @@ import { LoginScreen } from './components/LoginScreen';
 import { PilotImportScreen } from './components/PilotImportScreen';
 import { AnthropicConnectScreen } from './components/AnthropicConnectScreen';
 import { PilotReportScreen } from './components/PilotReportScreen';
+import { SpendViewScreen } from './components/SpendViewScreen';
 import { canAdminister } from './lib/security';
 import { CommandPalette, type PaletteAction } from './components/CommandPalette';
 import { getNavGroups } from './lib/navigation';
@@ -254,6 +255,7 @@ function AppShell() {
       case 'pilot-import': return <PilotImportScreen setScreen={setScreen} />;
       case 'anthropic-connect': return <AnthropicConnectScreen setScreen={setScreen} />;
       case 'pilot-report': return <PilotReportScreen setScreen={setScreen} />;
+      case 'spend-view': return <SpendViewScreen setScreen={setScreen} />;
       case 'integrations': return <IntegrationsScreen />;
       case 'sandbox': return <ProxyPlaygroundScreen />;
       case 'users': return <UsersScreen />;
