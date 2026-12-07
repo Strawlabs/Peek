@@ -69,3 +69,6 @@ skills-lock.json
 *.crt
 secrets.*
 credentials.*
+
+# Ingestion worker local evidence
+services/ingestion-worker/.evidence/

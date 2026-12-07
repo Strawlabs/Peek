@@ -72,8 +72,85 @@ The key is never logged, stored in plaintext or returned. Intake still calls Ant
 
 **Shared code.** The probe-and-register and sync flows moved from `anthropic-sync` into `_shared/anthropic/run.ts`, behind an `IngestPort`. The `anthropic-sync` function (supabase-js with the caller's JWT) and the ingestion worker (its own Postgres role) run the same code.
 
+## Scheduled refresh (W2.3)
+
+Migration `20261229000000_ingestion_runtime.sql`. A planner turns the agreed cadence into tasks in a queue; the worker leases them.
+
+**Cadence** is data (`ingest_cadence`), not code:
+
+| Family | Runs | Each run covers | Month close | History on connect |
+|---|---|---|---|---|
+| Claude Console (`anthropic_console`) | every 6 hours, 00/06/12/18 UTC | last 3 days, to today | from day 8, the previous month again (once) | 31-day windows, from 2026-01-01 or 364 days back, whichever is later, to yesterday |
+| Claude Enterprise (`claude_enterprise`) | daily 14:00 UTC | last 3 days, to yesterday | same | same, to the day before yesterday |
+| Compliance metadata (`claude_compliance`) | daily 14:30 UTC | from the newest stored record (the adapter overlaps 7 days itself) | none | none |
+
+**Planner.** `ingest_plan()` runs from `pg_cron` every 5 minutes. It:
+1. Puts tasks whose lease ran out back in the queue, or marks them dead after `max_attempts` (5).
+2. Shreds superseded keys older than 24 hours.
+3. Warns about key expiry at 14, 7 and 1 days, and pauses the connector once the key has expired.
+4. Plans each connector that has a stored key and an active schedule (`ingest_plan_connector`): history once, the incremental at each slot, and the month close.
+
+A unique index allows only one open task per connector, kind and window, so planning is idempotent. Storing a key starts the schedule at once. The trigger is deferred to commit, because `credential_store` marks the connector as stored after inserting the envelope. Revoking cancels what is queued.
+
+**Queue.** `ingest_task` is a table leased with `FOR UPDATE SKIP LOCKED`. The plan named `pgmq`; a table was chosen instead because the lease rules need joins pgmq does not do:
+- at most one running task per connector, and per provider organization (Anthropic's limits are per organization);
+- a paused connector still runs a manual sync;
+- members can read the queue (for progress) through RLS.
+
+Order: manual sync, then incremental, then month close, then history.
+
+**Outcomes** (`worker_finish`):
+
+| Outcome | When | Effect |
+|---|---|---|
+| `succeeded` | | Result (counts only) recorded; failure count reset. The last history window raises **History loaded**. |
+| `retry` | rate limit, network, 5xx, expired cursor, KMS unavailable | Back to the queue after 2, 4, 8 … minutes (at most 6 hours) plus up to 30 s jitter; dead after the 5th attempt, with an alert |
+| `failed` | bad request, 4xx other than 401/403, a key that does not open | Failed, with an alert |
+| `auth_failed` | 401/403 from Anthropic | Connector paused (`key_rejected`), queue cancelled, critical alert |
+
+Five failures in a row pause the connector (`failing`). Retries that later succeed do not count.
+
+**Owner and admin controls**:
+- `ingest_request_sync(org, connector, start, end)` is **Sync now**. It allows dates from 2026-01-01 to today, at most 93 days, refuses an identical open request, and is audited.
+- `ingest_set_schedule(org, connector, active)` pauses or resumes. Pausing cancels the queue. Resuming clears the failure count and plans at once. A connector paused for an expired key resumes only after the key is replaced.
+
+Members can read tasks and alerts; nobody else can.
+
+## The ingestion worker (W2.4)
+
+`services/ingestion-worker/` is a Deno service that runs the same sync code as the edge function (`_shared/anthropic/run.ts`).
+
+**Its own Postgres role**, `peek_ingest_worker`:
+- No table privileges.
+- `EXECUTE` only on `worker_lease`, `worker_begin`, `worker_heartbeat`, `worker_finish` and the three ingest RPCs.
+- `has_org_role` passes for this role **only** for the org of a task it holds a live lease on, and only as owner/admin.
+  - `worker_begin(task, backend)` sets that task for the current transaction.
+  - The check uses `session_user`, which `SET ROLE` and SECURITY DEFINER do not change. The API logs in as `authenticator`, so no API caller can take this path.
+- Raw manifests loaded by the worker record where the evidence went (`gcs`, or `local` in development), and only for the task's org.
+
+**Each task:**
+1. `worker_lease` returns the task, its connector and the key envelope. Each lease is audited as `credential.used`.
+2. The worker opens the envelope: Cloud KMS `asymmetricDecrypt` unwraps the data key, and AES-GCM decrypts with the org/connector/credential context. The key lives in memory for this task only.
+3. It runs the sync. Each RPC runs in its own transaction that starts with `worker_begin`. A heartbeat extends the lease every third of its length.
+4. `worker_finish` is called with the outcome. Errors are classified as in the table above and scrubbed of anything key-like before they are stored or logged.
+
+History windows that have aged past what Anthropic keeps are trimmed, or skipped if nothing is left.
+
+**Evidence** goes to Cloud Storage (`PEEK_EVIDENCE_BUCKET`, objects written once with `ifGenerationMatch=0`), or to a local folder in development. Paths are checked to stay inside the org prefix.
+
+**Configuration** is listed at the top of `services/ingestion-worker/main.ts`. `/healthz` answers on `PORT`. `PEEK_RUN_ONCE=1` drains the queue and exits.
+
+**Tests:**
+- `src/test/credentials/worker.test.ts` covers classification, windows, scrubbing, evidence paths, and a full task against the Anthropic mock.
+- `supabase/tests/database/ingestion_runtime.test.sql` covers planner, slots, controls, expiry, leases and grants.
+- `supabase/tests/database/ingestion_worker.test.sql` logs in as the real worker role over `dblink` and covers leasing, task context, outcomes and pausing. It commits a small fixture and deletes it again, and needs the local worker password from `supabase/seed.sql`.
+
 ## Limits and open items
 
 - **SSO-only users** can't confirm a password. They need to sign out and back in before storing a key.
 - **Production KMS key.** Create it with `RSA_DECRYPT_OAEP_3072_SHA256`. Set its public PEM and `kek_ref` as edge-function secrets (`PEEK_CREDENTIAL_PUBLIC_KEY`, `PEEK_CREDENTIAL_KEK_REF`), and grant `useToDecrypt` only to the worker's service account. See the deployment section.
 - **Key expiry is entered by the customer.** Peek doesn't yet read `expires_at` from the provider.
+- **Alerts are in-app only.** Email delivery waits for the email-provider decision.
+- **Plan deviations.**
+  - The queue is a table with `SKIP LOCKED`, not `pgmq`, for the reasons above.
+  - Local development uses a local RSA key pair instead of Supabase Vault.
