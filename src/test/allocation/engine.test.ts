@@ -1,11 +1,15 @@
 // @vitest-environment node
 import { describe, expect, it } from 'vitest';
-import { allocateCell, formatDec, parseDec, type AllocRow } from '../../../services/ingestion-worker/src/allocation/engine.ts';
+import { allocateCell, allocateSeat, allocationScale, formatDec, parseDec, type AllocRow, type SeatInput } from '../../../services/ingestion-worker/src/allocation/engine.ts';
 
 const byTarget = (rows: AllocRow[]) => Object.fromEntries(rows.map((r) => [r.targetId ?? 'U', r.amount]));
+/** An amount in units of 10^-unit, exactly (dropping only trailing zeros). */
 const units = (s: string, unit: number) => {
   const d = parseDec(s);
-  return d.int * 10n ** BigInt(unit - d.scale);
+  if (unit >= d.scale) return d.int * 10n ** BigInt(unit - d.scale);
+  const div = 10n ** BigInt(d.scale - unit);
+  if (d.int % div !== 0n) throw new RangeError(`${s} is finer than 10^-${unit}`);
+  return d.int / div;
 };
 
 describe('allocateCell: the spec examples', () => {
@@ -121,7 +125,7 @@ describe('allocateCell: properties (U ≥ 0, Σ = C_u, no negative target)', () 
   it('every row is non-negative, and the rows add up to C_u exactly', () => {
     for (const c of cases) {
       const { rows } = allocateCell(c);
-      const unit = Math.max(2, parseDec(c.cu).scale);
+      const unit = allocationScale(c.cu);
       const sum = rows.reduce((a, r) => a + units(r.amount, unit), 0n);
       expect(sum).toBe(units(c.cu, unit));
       for (const r of rows) expect(r.amount.startsWith('-')).toBe(false);
@@ -132,7 +136,7 @@ describe('allocateCell: properties (U ≥ 0, Σ = C_u, no negative target)', () 
   it('each rounded amount is within one unit of its exact share', () => {
     for (const c of cases) {
       const { rows } = allocateCell(c);
-      const unit = Math.max(2, parseDec(c.cu).scale);
+      const unit = allocationScale(c.cu);
       for (const r of rows) {
         const diff = Math.abs(Number(r.amount) - Number(r.unroundedAmount));
         expect(diff).toBeLessThanOrEqual(10 ** -unit + 1e-9);
@@ -168,6 +172,122 @@ describe('allocateCell: properties (U ≥ 0, Σ = C_u, no negative target)', () 
       const a = allocateCell(c);
       const b = allocateCell({ ...c, weights: [...c.weights].reverse() });
       expect(b).toEqual(a);
+    }
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Seat charges → people (S3 method)
+
+const P1 = '00000000-0000-4000-8000-000000000001';
+const P2 = '00000000-0000-4000-8000-000000000002';
+const P3 = '00000000-0000-4000-8000-000000000003';
+const seat = (over: Partial<SeatInput>): SeatInput => ({ amount: '100.00', tool: 'claude', basis: [], ...over });
+
+describe('allocateSeat: the S3 rules', () => {
+  it('goes whole to the owner the invoice line names, ahead of any usage', () => {
+    const rows = allocateSeat(seat({ ownerPersonId: P1, basis: [{ personId: P2, unit: 'tokens', qty: '10' }] }));
+    expect(rows).toEqual([expect.objectContaining({ targetId: P1, method: 'seat_owner', amount: '100.00', confidence: 'high',
+                                                    basisQty: null })]);
+  });
+
+  it('splits by share of usage, with usage by unmatched identities Unattributed', () => {
+    const rows = allocateSeat(seat({ basis: [
+      { personId: P2, unit: 'tokens', qty: '600' }, { personId: P1, unit: 'tokens', qty: '300' }, { personId: null, unit: 'tokens', qty: '100' }] }));
+    expect(rows.map((r) => [r.targetId, r.method, r.amount, r.basisQty, r.basisUnit, r.confidence])).toEqual([
+      [P1, 'seat_usage_share', '30.00', '300', 'tokens', 'medium'],
+      [P2, 'seat_usage_share', '60.00', '600', 'tokens', 'medium'],
+      [null, 'unattributed', '10.00', '100', 'tokens', 'low'],
+    ]);
+    expect(rows[0].reason).toBe('seat fee split by share of tokens');
+  });
+
+  it('adds up a person\'s usage across sources', () => {
+    const rows = allocateSeat(seat({ amount: '90', basis: [
+      { personId: P1, unit: 'tokens', qty: '1' }, { personId: P1, unit: 'tokens', qty: '1' }, { personId: P2, unit: 'tokens', qty: '1' }] }));
+    expect(byTarget(rows)).toEqual({ [P1]: '60.00', [P2]: '30.00' });
+    expect(rows.find((r) => r.targetId === P1)!.basisQty).toBe('2');
+  });
+
+  it('rounds by largest remainder: thirds of 100.00, the spare cent to the lowest id', () => {
+    const rows = allocateSeat(seat({ basis: [P3, P1, P2].map((personId) => ({ personId, unit: 'tokens', qty: '5' })) }));
+    expect(byTarget(rows)).toEqual({ [P1]: '33.34', [P2]: '33.33', [P3]: '33.33' });
+    expect(rows.map((r) => r.unroundedAmount)).toEqual(['33.333333333333', '33.333333333333', '33.333333333333']);
+  });
+
+  it('keeps the charge\'s own precision, at least cents', () => {
+    const rows = allocateSeat(seat({ amount: '10.005', basis: [{ personId: P1, unit: 'messages', qty: '1' }, { personId: P2, unit: 'messages', qty: '1' }] }));
+    expect(byTarget(rows)).toEqual({ [P1]: '5.003', [P2]: '5.002' });
+  });
+
+  it('leaves a charge Unattributed, with the reason, when no rule applies', () => {
+    const one = (over: Partial<SeatInput>) => {
+      const rows = allocateSeat(seat(over));
+      expect(rows).toHaveLength(1);
+      expect(rows[0]).toMatchObject({ targetId: null, method: 'unattributed', amount: '100.00', confidence: 'low', basisQty: null });
+      return rows[0].reason;
+    };
+    expect(one({ ownerTeam: 'Platform', basis: [{ personId: P1, unit: 'tokens', qty: '1' }] }))
+      .toBe('invoice line names the team Platform; teams are not an allocation target');
+    expect(one({ ownerUnknown: true, basis: [{ personId: P1, unit: 'tokens', qty: '1' }] }))
+      .toBe('the owner named on the invoice line is not a known person');
+    expect(one({ tool: null })).toBe('the seat charge names no tool');
+    expect(one({ basis: [{ personId: P1, unit: 'tokens', qty: '1' }, { personId: P2, unit: 'messages', qty: '1' }] }))
+      .toBe('usage for claude is reported in more than one unit');
+    expect(one({ basis: [] })).toBe('no usage of claude in the charge period');
+    expect(one({ basis: [{ personId: P1, unit: 'tokens', qty: '0' }] })).toBe('no usage of claude in the charge period');
+  });
+
+  it('rounds in cents when the amount carries trailing zeros (numeric(20,6) from the database)', () => {
+    const rows = allocateSeat(seat({ amount: '100.010000', basis: [P1, P2, P3].map((personId) => ({ personId, unit: 'tokens', qty: '1' })) }));
+    expect(byTarget(rows)).toEqual({ [P1]: '33.34', [P2]: '33.34', [P3]: '33.33' });
+    expect(allocationScale('100.010000')).toBe(2);
+    expect(allocationScale('1.505000')).toBe(3);
+    expect(allocationScale('7')).toBe(2);
+    const cell = allocateCell({ cu: '4.000000', direct: { targetId: P1, bindingId: 'b' } });
+    expect(cell.rows[0].amount).toBe('4.00');
+  });
+
+  it('allocates a zero charge as zero and refuses a credit', () => {
+    expect(allocateSeat(seat({ amount: '0', basis: [{ personId: P1, unit: 'tokens', qty: '3' }] }))).toEqual([
+      expect.objectContaining({ targetId: P1, amount: '0.00' })]);
+    expect(() => allocateSeat(seat({ amount: '-5.00' }))).toThrow(RangeError);
+  });
+});
+
+describe('allocateSeat: properties (Σ = charge, no negative person, within one unit of the exact share)', () => {
+  const rand = rng(20261208);
+  const people = [P1, P2, P3, null];
+  const cases = Array.from({ length: 3000 }, () => ({
+    amount: dec(rand, rand() < 0.05 ? 0 : 20000, [0, 2, 2, 3, 6][Math.floor(rand() * 5)]),
+    tool: 'claude',
+    basis: Array.from({ length: 1 + Math.floor(rand() * 7) }, () => ({
+      personId: people[Math.floor(rand() * people.length)], unit: 'tokens', qty: dec(rand, rand() < 0.1 ? 0 : 1e6, Math.floor(rand() * 4)) })),
+  }));
+
+  it('holds for 3000 random charges', () => {
+    for (const c of cases) {
+      const rows = allocateSeat(c);
+      const unit = allocationScale(c.amount);
+      const total = units(c.amount, unit);
+      expect(rows.reduce((a, r) => a + units(r.amount, unit), 0n)).toBe(total);
+      expect(rows.every((r) => !r.amount.startsWith('-'))).toBe(true);
+      expect(new Set(rows.map((r) => r.targetId)).size).toBe(rows.length);
+      if (rows[0].method === 'unattributed' && rows.length === 1 && rows[0].basisQty === null) continue;   // no usage
+      for (const r of rows) {
+        // |amount − exact| < 1 unit, comparing in units scaled by 10^12
+        const exact = units(r.unroundedAmount, unit + 12);
+        const diff = units(r.amount, unit) * 10n ** 12n - exact;
+        expect(diff < 10n ** 12n && diff > -(10n ** 12n)).toBe(true);
+      }
+    }
+  });
+
+  it('does not depend on the order of the usage rows', () => {
+    for (const c of cases.slice(0, 500)) {
+      const a = allocateSeat(c);
+      const b = allocateSeat({ ...c, basis: [...c.basis].reverse() });
+      expect(b.map((r) => [r.targetId, r.amount])).toEqual(a.map((r) => [r.targetId, r.amount]));
     }
   });
 });

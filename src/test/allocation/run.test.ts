@@ -11,13 +11,17 @@ const BIND = '00000000-0000-4000-8000-0000000000b1';
 
 type Cell = { cell_key: string; cell_day: string; cost_usage: string; dimension: string; target_id: string | null; binding_id: string | null };
 
-function scripted(cells: Cell[]) {
+type Seat = { charge_id: string; amount: string; tool: string | null; owner_person_id: string | null; owner_team: string | null;
+  owner_unknown: boolean; basis: Array<{ person_id: string | null; unit: string; qty: string }> };
+
+function scripted(cells: Cell[], seats: Seat[] = []) {
   const calls: Array<{ q: string; p: unknown[] }> = [];
   const tx: AllocTx = {
     async unsafe(q, p = []) {
       calls.push({ q, p });
       if (q.includes('alloc_run_begin')) return [{ run: 'run-1' }];
       if (q.includes('alloc_cell_eligibility')) return cells as unknown as Array<Record<string, unknown>>;
+      if (q.includes('alloc_seat_basis')) return seats as unknown as Array<Record<string, unknown>>;
       if (q.includes('alloc_rows_insert')) return [{ alloc_rows_insert: (p[2] as unknown[]).length }];
       if (q.includes('alloc_run_commit')) return [{ epoch: '7' }];
       return [{}];
@@ -36,19 +40,42 @@ describe('allocation driver', () => {
     ]);
     const s = await runAllocation(tx, 'org_a', '2026-11-01', '2026-11-30');
     expect(calls.map((c) => c.q.match(/public\.(\w+)/)![1])).toEqual([
-      'alloc_run_begin', 'prepare_scope_day_coverage', 'prepare_scope_day_coverage', 'alloc_cell_eligibility', 'alloc_rows_insert', 'alloc_run_commit']);
+      'alloc_run_begin', 'prepare_scope_day_coverage', 'prepare_scope_day_coverage', 'alloc_cell_eligibility', 'alloc_seat_basis',
+      'alloc_rows_insert', 'alloc_run_commit']);
     expect(calls[0].p).toEqual(['org_a', '2026-11-01', '2026-11-30', '{application,person}', CALC_VERSION]);
     expect(calls[1].p).toEqual(['org_a', 'run-1', '2026-11-01', '2026-11-30', 'application']);
     expect(calls[2].p[4]).toBe('person');
-    const rows = calls[4].p[2] as Array<Record<string, unknown>>;
+    const rows = calls[5].p[2] as Array<Record<string, unknown>>;
     expect(rows).toEqual([
-      expect.objectContaining({ cell_key: 'k1', dimension: 'application', target_type: 'application', target_id: APP,
+      expect.objectContaining({ source_kind: 'cost_cell', cell_key: 'k1', dimension: 'application', target_type: 'application', target_id: APP,
                                 method: 'direct_1to1', binding_id: BIND, amount: '12.345678', confidence: 'high' }),
       expect.objectContaining({ cell_key: 'k1', dimension: 'person', target_type: 'unattributed', target_id: null, amount: '12.345678' }),
       expect.objectContaining({ cell_key: 'k2', dimension: 'application', target_type: 'unattributed', amount: '0.00' }),
       expect.objectContaining({ cell_key: 'k2', dimension: 'person', target_type: 'unattributed' }),
     ]);
-    expect(s).toEqual({ run_id: 'run-1', epoch: 7, calc_version: CALC_VERSION, cells: 2, rows: 4, direct_cells: 1, unattributed_cells: 3 });
+    expect(s).toEqual({ run_id: 'run-1', epoch: 7, calc_version: CALC_VERSION, cells: 2, rows: 4, direct_cells: 1, unattributed_cells: 3,
+                       seat_charges: 0, seat_rows: 0 });
+  });
+
+  it('allocates the run\'s seat charges in the person dimension, after the cells', async () => {
+    const P = '00000000-0000-4000-8000-0000000000c1';
+    const Q = '00000000-0000-4000-8000-0000000000c2';
+    const { tx, calls } = scripted(
+      [{ cell_key: 'k1', cell_day: '2026-11-02', cost_usage: '1.00', dimension: 'person', target_id: null, binding_id: null }],
+      [{ charge_id: 'ch-own', amount: '30.000000', tool: 'claude', owner_person_id: Q, owner_team: null, owner_unknown: false, basis: [] },
+       { charge_id: 'ch-use', amount: '90.000000', tool: 'claude', owner_person_id: null, owner_team: null, owner_unknown: false,
+         basis: [{ person_id: P, unit: 'tokens', qty: '2' }, { person_id: null, unit: 'tokens', qty: '1' }] }]);
+    const s = await runAllocation(tx, 'org_a', '2026-11-01', '2026-11-30');
+    const rows = calls.find((c) => c.q.includes('alloc_rows_insert'))!.p[2] as Array<Record<string, unknown>>;
+    expect(rows.slice(1)).toEqual([
+      { source_kind: 'seat_charge', charge_id: 'ch-own', dimension: 'person', target_type: 'person', target_id: Q, method: 'seat_owner',
+        basis_qty: null, basis_unit: null, amount: '30.00', unrounded_amount: '30.00', confidence: 'high', reason: 'invoice line names the owner' },
+      expect.objectContaining({ source_kind: 'seat_charge', charge_id: 'ch-use', target_type: 'person', target_id: P, method: 'seat_usage_share',
+                                basis_qty: '2', basis_unit: 'tokens', amount: '60.00' }),
+      expect.objectContaining({ source_kind: 'seat_charge', charge_id: 'ch-use', target_type: 'unattributed', target_id: null,
+                                method: 'unattributed', basis_qty: '1', amount: '30.00' }),
+    ]);
+    expect(s).toMatchObject({ seat_charges: 2, seat_rows: 3, rows: 4 });
   });
 
   it('commits an empty run without sending rows', async () => {
@@ -69,7 +96,7 @@ describe('allocation driver', () => {
   it('maps an engine row to the database row', () => {
     expect(toDbRow('k', 'person', { targetId: null, method: 'unattributed', flag: null, weight: null, factor: null,
       denominatorKind: null, bindingId: null, amount: '1.00', unroundedAmount: '1.000000000000', confidence: 'low', reason: 'r' }))
-      .toEqual({ cell_key: 'k', dimension: 'person', target_type: 'unattributed', target_id: null, method: 'unattributed', flag: null,
+      .toEqual({ source_kind: 'cost_cell', cell_key: 'k', dimension: 'person', target_type: 'unattributed', target_id: null, method: 'unattributed', flag: null,
         weight: null, factor: null, denominator_kind: null, binding_id: null, amount: '1.00', unrounded_amount: '1.000000000000',
         confidence: 'low', reason: 'r' });
   });
@@ -93,7 +120,7 @@ describe('worker db: allocate', () => {
             log.push(q.match(/public\.(\w+)/)![1]);
             if (q.includes('worker_begin')) { expect(p).toEqual(['t1', 'local']); return [{ org: 'org_a' }]; }
             if (q.includes('alloc_run_begin')) { if (fail) throw Object.assign(new Error('x'), fail); return [{ run: 'r' }]; }
-            if (q.includes('alloc_cell_eligibility')) return [];
+            if (q.includes('alloc_cell_eligibility') || q.includes('alloc_seat_basis')) return [];
             if (q.includes('alloc_run_commit')) return [{ epoch: 1 }];
             return [{}];
           },

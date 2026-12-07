@@ -134,7 +134,8 @@ describe('ingestion worker', () => {
   it('allocates the synced window after a successful sync and reports it on the task', async () => {
     const { deps, calls } = await setup({ window: ['2026-11-01', '2026-12-31'] });
     const seen: Array<[string, string, string]> = [];
-    const summary = { run_id: 'r1', epoch: 4, calc_version: 'alloc-v1.0', cells: 2, rows: 4, direct_cells: 1, unattributed_cells: 3 };
+    const summary = { run_id: 'r1', epoch: 4, calc_version: 'alloc-v1.0', cells: 2, rows: 4, direct_cells: 1, unattributed_cells: 3,
+                      seat_charges: 0, seat_rows: 0 };
     deps.db.allocate = async (task, from, to) => { seen.push([task, from, to]); return summary; };
     await runOnce(deps);
     // The window as synced: clamped to today, inclusive days.

@@ -13,9 +13,10 @@
 //   f     C_u / D;  A_a = f · w_a;  U = C_u − Σ A_a = f · (D − W) ≥ 0
 //
 // Rounding is to the cell's own precision, at least cents (the S3 pilot's
-// rule: scale = max(2, scale(C_u))), so Σ rows = C_u exactly.
+// rule: scale = max(2, scale(C_u)), counting significant places only), so
+// Σ rows = C_u exactly.
 
-export type Method = 'direct_1to1' | 'priced_weight' | 'priced_weight_coarse' | 'unattributed';
+export type Method = 'direct_1to1' | 'priced_weight' | 'priced_weight_coarse' | 'seat_owner' | 'seat_usage_share' | 'unattributed';
 export type Flag = 'within_tolerance' | 'over_coverage' | 'price_missing' | 'category_conflict';
 export type Confidence = 'high' | 'medium' | 'low';
 
@@ -76,6 +77,22 @@ export function parseDec(s: string, what = 'value'): Dec {
 }
 
 const pow10 = (n: number) => 10n ** BigInt(n);
+
+/** The value without trailing fractional zeros: 100.010000 → 100.01. */
+function trimDec(d: Dec): Dec {
+  let { int, scale } = d;
+  while (scale > 0 && int % 10n === 0n) { int /= 10n; scale -= 1; }
+  return { int, scale };
+}
+
+/**
+ * The unit an amount is allocated in: its own precision, at least cents
+ * (max(2, scale)), counting significant places only, so 100.010000 (as
+ * numeric(20,6) returns it) rounds in cents like 100.01.
+ */
+export function allocationScale(amount: string): number {
+  return Math.max(2, trimDec(parseDec(amount)).scale);
+}
 const rescale = (d: Dec, scale: number) => d.int * pow10(scale - d.scale);   // scale ≥ d.scale
 
 export function formatDec(int: bigint, scale: number): string {
@@ -107,7 +124,7 @@ const unattributedAll = (cu: string, reason: string, flag: Flag | null = null): 
 
 /** Allocates one cell in one dimension. Rows always add up to C_u exactly. */
 export function allocateCell(input: CellInput): CellResult {
-  const cuDec = parseDec(input.cu, 'C_u');
+  const cuDec = trimDec(parseDec(input.cu, 'C_u'));
   const unit = Math.max(2, cuDec.scale);
   const CU = rescale(cuDec, unit);
   const cu = formatDec(CU, unit);
@@ -152,26 +169,13 @@ export function allocateCell(input: CellInput): CellResult {
   const factor = divToString(CU, D === 0n ? 1n : D, 12);
 
   // Largest remainder in units of 10^-unit.
-  type Part = { key: string; targetId: string | null; num: bigint; base: bigint; rem: bigint; w?: (typeof parsed)[number] };
-  const parts: Part[] = parsed.map((w, i) => {
-    const num = CU * Ws[i];
-    return { key: w.targetId, targetId: w.targetId, num, base: num / D, rem: num % D, w };
-  });
-  if (D > W) {
-    const num = CU * (D - W);
-    parts.push({ key: '￿', targetId: null, num, base: num / D, rem: num % D });   // Unattributed sorts last
-  }
-  let left = CU - parts.reduce((a, p) => a + p.base, 0n);
-  const order = [...parts].sort((a, b) => (a.rem === b.rem ? (a.key < b.key ? -1 : a.key > b.key ? 1 : 0) : a.rem > b.rem ? -1 : 1));
-  const extra = new Map<Part, bigint>();
-  for (const p of order) {
-    if (left <= 0n) break;
-    extra.set(p, 1n);
-    left -= 1n;
-  }
+  type Part = Share & { w?: (typeof parsed)[number] };
+  const parts: Part[] = parsed.map((w, i) => ({ key: w.targetId, targetId: w.targetId, num: CU * Ws[i], w }));
+  if (D > W) parts.push({ key: UNATTRIBUTED_KEY, targetId: null, num: CU * (D - W) });
+  const extra = largestRemainder(CU, parts, D);
 
   const rows: AllocRow[] = parts.map((p) => {
-    const amount = formatDec(p.base + (extra.get(p) ?? 0n), unit);
+    const amount = formatDec(p.num / D + (extra.get(p) ?? 0n), unit);
     const unroundedAmount = divToString(p.num, D * pow10(unit), UNROUNDED_PLACES);
     if (p.targetId === null) {
       return { targetId: null, method: 'unattributed', flag, weight: null, factor, denominatorKind, bindingId: null,
@@ -181,7 +185,116 @@ export function allocateCell(input: CellInput): CellResult {
              weight: formatDec(rescale(p.w!.dec, s), s), factor, denominatorKind, bindingId: null,
              amount, unroundedAmount, confidence: p.w!.coarse ? 'low' : 'medium', reason: null };
   });
-  // Stable output order: targets by id, Unattributed last.
-  rows.sort((a, b) => (a.targetId === null ? 1 : b.targetId === null ? -1 : a.targetId < b.targetId ? -1 : a.targetId > b.targetId ? 1 : 0));
-  return { rows, flag, factor };
+  return { rows: sortRows(rows), flag, factor };
+}
+
+// ---------------------------------------------------------------------------
+// Shared rounding
+
+interface Share { key: string; targetId: string | null; num: bigint }
+/** Sorts after every target id (uuids), so Unattributed takes ties last. */
+const UNATTRIBUTED_KEY = '\uffff';
+
+/**
+ * Largest remainder: each share gets floor(num / den) units, and the units
+ * left over (total − Σ floors) go one each to the largest remainders; ties go
+ * to the lower key. Returns the shares that get an extra unit.
+ */
+function largestRemainder<T extends Share>(total: bigint, shares: T[], den: bigint): Map<T, bigint> {
+  let left = total - shares.reduce((a, p) => a + p.num / den, 0n);
+  const order = [...shares].sort((a, b) => {
+    const ra = a.num % den, rb = b.num % den;
+    return ra === rb ? (a.key < b.key ? -1 : a.key > b.key ? 1 : 0) : ra > rb ? -1 : 1;
+  });
+  const extra = new Map<T, bigint>();
+  for (const p of order) {
+    if (left <= 0n) break;
+    extra.set(p, 1n);
+    left -= 1n;
+  }
+  return extra;
+}
+
+/** Stable output order: targets by id, Unattributed last. */
+function sortRows<R extends { targetId: string | null }>(rows: R[]): R[] {
+  return rows.sort((a, b) => (a.targetId === null ? 1 : b.targetId === null ? -1 : a.targetId < b.targetId ? -1 : a.targetId > b.targetId ? 1 : 0));
+}
+
+// ---------------------------------------------------------------------------
+// Seat charges → people (the S3 method, assign-v0.2, moved into allocation).
+//
+// A seat fee from an invoice line goes, in order:
+//   1. to the person the line names as its owner (seat_owner, high);
+//   2. otherwise across people by their share of the tool's usage in the
+//      charge period (seat_usage_share, medium), usage by identities not
+//      matched to a person going to Unattributed;
+//   3. otherwise, with the reason, to Unattributed: the line names a team
+//      (teams are not an allocation target) or an owner who is not a known
+//      person, usage is in more than one unit, or there was no usage.
+// Same rounding as cells: largest remainder at max(2, scale(amount)).
+
+export interface SeatBasis {
+  /** The person the usage belongs to; null for identities not matched to a person. */
+  personId: string | null;
+  unit: string;
+  /** Usage quantity, a non-negative decimal string. */
+  qty: string;
+}
+
+export interface SeatInput {
+  /** The charge's effective cost, a non-negative decimal string. */
+  amount: string;
+  tool: string | null;
+  ownerPersonId?: string | null;
+  ownerTeam?: string | null;
+  /** The line names an owner email that is not a known person. */
+  ownerUnknown?: boolean;
+  basis: SeatBasis[];
+}
+
+export interface SeatRow extends AllocRow {
+  basisQty: string | null;
+  basisUnit: string | null;
+}
+
+export function allocateSeat(input: SeatInput): SeatRow[] {
+  const dec = trimDec(parseDec(input.amount, 'seat charge'));
+  const unit = Math.max(2, dec.scale);
+  const C = rescale(dec, unit);
+  const amount = formatDec(C, unit);
+  const none = { flag: null, weight: null, factor: null, denominatorKind: null, bindingId: null } as const;
+  const unattributed = (reason: string): SeatRow[] => [{ ...none, targetId: null, method: 'unattributed', amount,
+    unroundedAmount: amount, confidence: 'low', reason, basisQty: null, basisUnit: null }];
+
+  if (input.ownerPersonId) {
+    return [{ ...none, targetId: input.ownerPersonId, method: 'seat_owner', amount, unroundedAmount: amount,
+              confidence: 'high', reason: 'invoice line names the owner', basisQty: null, basisUnit: null }];
+  }
+  if (input.ownerTeam) return unattributed(`invoice line names the team ${input.ownerTeam}; teams are not an allocation target`);
+  if (input.ownerUnknown) return unattributed('the owner named on the invoice line is not a known person');
+  if (!input.tool) return unattributed('the seat charge names no tool');
+
+  const basis = input.basis.map((b) => ({ ...b, dec: parseDec(b.qty, 'usage quantity') })).filter((b) => b.dec.int > 0n);
+  const units = new Set(basis.map((b) => b.unit));
+  if (units.size > 1) return unattributed(`usage for ${input.tool} is reported in more than one unit`);
+  if (basis.length === 0) return unattributed(`no usage of ${input.tool} in the charge period`);
+
+  // One share per person (and one for unmatched usage), at a common scale.
+  const s = Math.max(...basis.map((b) => b.dec.scale));
+  const byPerson = new Map<string | null, bigint>();
+  for (const b of basis) byPerson.set(b.personId, (byPerson.get(b.personId) ?? 0n) + rescale(b.dec, s));
+  const Q = [...byPerson.values()].reduce((a, b) => a + b, 0n);
+  const [basisUnit] = units;
+  const shares = [...byPerson].map(([personId, q]) => ({ key: personId ?? UNATTRIBUTED_KEY, targetId: personId, num: C * q, q }));
+  const extra = largestRemainder(C, shares, Q);
+  return sortRows(shares.map((p): SeatRow => ({
+    ...none,
+    targetId: p.targetId,
+    method: p.targetId === null ? 'unattributed' : 'seat_usage_share',
+    amount: formatDec(p.num / Q + (extra.get(p) ?? 0n), unit),
+    unroundedAmount: divToString(p.num, Q * pow10(unit), UNROUNDED_PLACES),
+    confidence: p.targetId === null ? 'low' : 'medium',
+    reason: p.targetId === null ? 'share of usage by identities not matched to a person' : `seat fee split by share of ${basisUnit}`,
+    basisQty: formatDec(p.q, s), basisUnit,
+  })));
 }

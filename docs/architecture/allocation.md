@@ -2,7 +2,7 @@
 
 An **allocation run** splits each reconciliation cell's usage cost across applications, people (and, from Phase 2, agents), with whatever can't be attributed shown as **Unattributed**. W3.3 is the storage and the guarantees; W3.4 is the engine that computes the rows, and the worker that runs it after each load.
 
-Migrations `20270102000000_allocation_runs.sql` (W3.3) and `20270103000000_allocation_engine.sql` (W3.4). Spec: Phase 1 plan W3.3; v3.2 C3 (epochs, cell factors); v3.2.1 §1.1 (run order), §4.1 (one allocation set per dimension); v3.1 §3 (C_u, the factor, flags, conservation); v3 §8.2 (versioning on each row).
+Migrations `20270102000000_allocation_runs.sql` (W3.3), `20270103000000_allocation_engine.sql` and `20270104000000_allocation_seats.sql` (W3.4). Spec: Phase 1 plan W3.3; v3.2 C3 (epochs, cell factors); v3.2.1 §1.1 (run order), §4.1 (one allocation set per dimension); v3.1 §3 (C_u, the factor, flags, conservation); v3 §8.2 (versioning on each row).
 
 ## Tables
 
@@ -12,6 +12,7 @@ Migrations `20270102000000_allocation_runs.sql` (W3.3) and `20270103000000_alloc
 | `alloc_cell` | The run's cells, snapshotted by the database when the run begins: the cell's usage cost **C_u** (Σ current usage cost facts in the cell; credits and refunds are not usage), its day, key and scope (NULL if absent or ambiguous), the highest cost revision, and the facts it came from. |
 | `cell_factor` | Insert-only factors per `(cell, epoch_from)`: `f`, `E_pl`, `W`, the denominator used, and per-category multipliers `g_k = f · p_k` (fine token categories, coarse input, per-unit), status `closed` or `provisional` (`f = 1`, list price). Written only when a cell's factors change. |
 | `allocation` | The output: per run, cell and **dimension**, one row per target and at most one Unattributed row, with `method` (`direct_1to1`, `priced_weight`, `priced_weight_coarse`, `unattributed`), `flag`, weight, factor, denominator, the binding behind a direct row, the rounded and unrounded amount, confidence, and the versions (`calc_version`, `price_book_version`, `source_revision`). |
+| `alloc_seat_charge` | The run's seat charges (W3.4), snapshotted when it begins: the charge, its period, amount, currency and revision, the tool, and the owner its invoice line names (a person, a team, or an email that is not a known person). |
 | `alloc_epoch` | One row per committed run: the org's next epoch, and the telemetry and dedupe watermarks it used (Phase 2). |
 
 `price_book_version()` is a hash over the price book; it changes whenever a price is added or its range closed.
@@ -20,11 +21,12 @@ Migrations `20270102000000_allocation_runs.sql` (W3.3) and `20270103000000_alloc
 
 One transaction, under REPEATABLE READ, so cells, coverage and allocation all read one snapshot:
 
-1. `alloc_run_begin(org, from, to, dimensions, calc_version)`. It reserves the next epoch, records the price-book version, and snapshots the cells.
+1. `alloc_run_begin(org, from, to, dimensions, calc_version)`. It reserves the next epoch, records the price-book version, and snapshots the cells and, when the run allocates people, the seat charges.
 2. `prepare_scope_day_coverage(org, run, from, to, dimension)` once per dimension (W3.2).
 3. `alloc_cell_eligibility(org, run)`: per cell and dimension, the direct target (`direct_target_for_cell`) and the binding behind it, or none.
-4. The engine computes each cell's rows and sends them with `alloc_rows_insert(org, run, rows jsonb)`. Every guarantee below applies to each row.
-5. `alloc_run_commit(org, run, telemetry_watermark, dedupe_watermark)`. It records the epoch and audits the run (`allocation.committed`).
+4. `alloc_seat_basis(org, run)`: per seat charge, its owner and the tool's usage by person over the charge period.
+5. The engine computes the rows of each cell and seat charge and sends them with `alloc_rows_insert(org, run, rows jsonb)`. Every guarantee below applies to each row.
+6. `alloc_run_commit(org, run, telemetry_watermark, dedupe_watermark)`. It records the epoch and audits the run (`allocation.committed`).
 
 ## Guarantees, enforced by the database
 
@@ -60,11 +62,18 @@ One transaction, under REPEATABLE READ, so cells, coverage and allocation all re
   - No positive weights: the whole cell is Unattributed.
   - Price missing (`E_pl` unknown, or 0 while `C_u > 0`): the whole cell is Unattributed, flagged `price_missing`. Nothing is guessed.
   - Negative amounts are refused. Credits and refunds are not usage (`cost_fact` checks `amount ≥ 0` for usage), so they never reach a cell.
-- **Rounding.** Largest remainder at the cell's own precision, at least cents (`max(2, scale(C_u))`, the S3 rule), so the rows add up to C_u exactly.
+- **Rounding.** Largest remainder at the amount's own precision, at least cents (`max(2, scale)`, the S3 rule), so the rows add up exactly. Only significant places count: `100.010000`, as `numeric(20,6)` returns it, rounds in cents.
   - Ties go to the lower target id, and Unattributed last.
   - The unrounded amount is kept to 12 places.
 
-**The driver** (`allocation/run.ts`, `runAllocation`) runs the five steps above in one transaction.
+**Seat charges → people** (`allocateSeat`, the S3 method assign-v0.2, now in the run). A seat fee on an invoice (price component `seat_fee`) whose charge period overlaps the run's days is allocated in the person dimension:
+1. whole to the person its invoice line names as owner (`seat_owner`, high);
+2. otherwise across people by their share of the tool's usage over the charge period (`seat_usage_share`, medium, with `basis_qty` and `basis_unit`). The usage is S3's `seat_usage_basis`, so the actor pull counts and nothing is counted twice. Usage by identities not matched to a person goes to Unattributed;
+3. otherwise to Unattributed, with the reason: the line names a team, names an owner who is not a known person, or names no tool; usage is in more than one unit; or there was no usage.
+
+On the same data the engine gives the same split as `run_assignment_v0`, to the cent, including which people get the spare cents. That was checked live against local Supabase.
+
+**The driver** (`allocation/run.ts`, `runAllocation`) runs the steps above in one transaction.
 - In Phase 1 there is no runtime telemetry, so there are no priced weights. A cell is either `direct_1to1` or Unattributed, in both dimensions (`application`, `person`). The priced path is covered by unit and property tests until Phase 2 supplies weights.
 - `calc_version` is `alloc-v1.0`.
 
@@ -90,12 +99,17 @@ One transaction, under REPEATABLE READ, so cells, coverage and allocation all re
 - **The binding behind a direct row is checked at commit (W3.4).** Checked per statement, the check fired before deleting an organization had cascaded down to its allocation rows, so an org with direct rows could not be deleted. A binding is still never deleted on its own (`principal_binding_no_delete`).
 - **No `cell_factor` rows yet.** Factors only matter once there are priced weights and run-level cost (Phase 2). Phase 1 rows are direct or Unattributed and need no factor.
 - **The person dimension is by binding only.** Weighting people by Claude Code actor usage needs runtime weights, so it comes with them.
-- **Seat charges (seat → person, the S3 method) still run into `cost_assignment`.** They have not moved to `allocation` yet; see "Not yet".
+- **Seat charges are a second source kind in `allocation`** (`source_kind = 'seat_charge'`, `charge_id` instead of `cell_key`), allocated to people only. Conservation, completeness and "unchanged since begin" apply per charge as they do per cell. Usage cells and seat charges are summed apart in the run summary (`by_dimension` is cells only; `seat_charges` is its own block).
+- **A seat charge whose line names a team goes to Unattributed.** S3 assigned it to the team, but teams are not an allocation target: a team is a roll-up of people (`person.team`), and splitting the charge across the team's people is a rule the spec does not give.
+- **Seat credits are not allocated here.** A seat line with a negative effective cost is a financial adjustment (v3.1 §2, W3.5). The run summary counts them (`credits_not_allocated`).
+- **Which run's seat rows are current.** Each run takes every seat charge whose period overlaps its days, so a daily sync re-allocates the month's seat fees with the latest usage. The latest committed epoch that took a charge holds its current split.
+- **The S3 pilot is unchanged.** `run_assignment_v0` still writes to `cost_assignment`, and the pilot report reads it until the W4.4/4.5 report moves to `allocation`.
 
 ## Not yet
 
 - Priced weights at runtime, and the `cell_factor` rows that go with them (Phase 2 telemetry).
-- Moving seat → person (S3) from `cost_assignment` into `allocation`.
+- The pilot report reading seat splits from `allocation` instead of `cost_assignment` (W4.4/4.5).
+- Uploading an invoice doesn't start an allocation run; its seat charges are allocated by the next successful sync.
 - Binding checks (B2) run when a successful task is finished, which is after that window's allocation. A binding they mark suspect affects the next run, not the one that just committed.
 - Reports pinning an epoch (W4.5), and the ClickHouse replica of `cell_factor` (Phase 2).
 
@@ -129,11 +143,19 @@ One transaction, under REPEATABLE READ, so cells, coverage and allocation all re
   - a whole run as the driver makes it;
   - no table reads;
   - nothing after the task is finished.
-- `src/test/allocation/engine.test.ts` (18): the spec's worked examples, the edge cases, and seeded property tests over 3,000 random cells:
+- `supabase/tests/database/allocation_seats.test.sql` (32, W3.4) covers:
+  - which charges a run takes (dimensions, days, credits, non-seat lines) and the snapshot;
+  - the usage basis, which is S3's for the same charge;
+  - the row rules (owner, team, unknown owner, people only, charges outside the run, basis required);
+  - completeness, commit and the summary;
+  - access;
+  - a charge edited during the run (40001).
+- `src/test/allocation/engine.test.ts`: the spec's worked examples, the edge cases, and seeded property tests over 3,000 random cells:
   - the rows add up to C_u exactly;
   - nothing is negative;
   - each target is within one unit of its exact share and never above `C_u · w / E_pl`;
   - U matches its formula;
-  - the result does not depend on input order.
-- `src/test/allocation/run.test.ts` (7): the driver's call order, rows and batching, and the adapter's transaction and retry rule.
+  - the result does not depend on input order;
+  - the seat rules, and the same properties for seat charges over 3,000 random charges.
+- `src/test/allocation/run.test.ts`: the driver's call order, rows (cells and seat charges) and batching, and the adapter's transaction and retry rule.
 - `src/test/credentials/worker.test.ts`: allocation after a successful sync; a failed allocation recorded without failing the sync; no allocation for retried or compliance syncs.
