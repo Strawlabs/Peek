@@ -9,6 +9,7 @@
 
 import { AnthropicAdminClient, AnthropicApiError, type Credential } from './client.ts';
 import { pullCompliance, pullMembers, probeCompliance } from './directory.ts';
+import { pullAdminListing } from './admin.ts';
 import type { OrgFamily } from './normalize.ts';
 import { keyFingerprint, probe, syncRange } from './sync.ts';
 
@@ -308,9 +309,21 @@ export async function runAnalyticsSync(
     directory = res.error ? { error: 'Members could not be loaded' } : (res.data as Record<string, unknown>);
   }
 
+  // Claude Console: the Admin API's keys and workspaces. A failure here never fails the sync.
+  let listing: Record<string, unknown> | null = null;
+  const can = (a: string) => opts.capabilities.some((c) => c.adapter === a && c.status === 'ok');
+  if (family === 'anthropic_console' && (can('admin_api_keys') || can('admin_workspaces'))) {
+    const l = await pullAdminListing(client, { keys: can('admin_api_keys'), workspaces: can('admin_workspaces') });
+    const res = await port.rpc('connector_ingest_admin_listing', {
+      p_org_id: orgId, p_connector_id: connectorId, p_batch: { keys: l.keys, workspaces: l.workspaces, runs: l.runs },
+    });
+    listing = res.error ? { error: 'Keys and workspaces could not be loaded' } : (res.data as Record<string, unknown>);
+  }
+
   return {
     ...(data as Record<string, unknown>),
     directory,
+    listing,
     connector_id: connectorId, family: result.family, window_start: result.window_start, window_end: result.window_end,
     complete_through: result.complete_through, runs: result.runs, warnings: result.warnings,
     rows: { usage: result.usage.length, costs: result.costs.length, attribution: result.attribution.length,

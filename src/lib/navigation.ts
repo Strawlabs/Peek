@@ -1,6 +1,6 @@
 import type { LucideIcon } from 'lucide-react';
 import {
-  LayoutDashboard, FileCheck2, Gauge, Upload, Plug, ChartColumn, Coins, Sparkles, FileText,
+  LayoutDashboard, FileCheck2, Gauge, Upload, Plug, Link2, ChartColumn, Coins, Sparkles, FileText,
   ShieldCheck, Boxes, Puzzle, SquareTerminal, Users, Building2, Settings,
 } from 'lucide-react';
 import { canAdminister, type MemberRole } from './security';
@@ -27,6 +27,7 @@ export function getNavGroups(userRole: string, memberRole: MemberRole | null | u
       id: 'data', label: 'Data sources', items: [
         { id: 'pilot-import', name: 'Upload files', icon: Upload, keywords: 'import upload invoices seats csv xlsx exports pilot' },
         { id: 'anthropic-connect', name: 'Anthropic', icon: Plug, keywords: 'connect claude console enterprise api key sync usage' },
+        { id: 'bindings', name: 'Key ownership', icon: Link2, keywords: 'bindings bind keys workspaces applications owners attribution attest' },
       ],
     }] : []),
     {
