@@ -140,6 +140,31 @@ describe('generic invoice adapter', () => {
     expect(b.invoices!.find((i) => i.invoice_number === 'INV-OAI-77')!.invoice_issuer).toBe('OpenAI');
   });
 
+  it("keeps each line's charge_type for the reconciler, and null when the file has no such column", async () => {
+    const typed = [
+      'vendor,invoice_number,invoice_date,billing_period_start,billing_period_end,currency,invoice_total,line_number,charge_category,charge_type,line_amount',
+      'Anthropic,A-1,2026-12-01,2026-11-01,2026-11-30,USD,9325.00,1,Usage,usage,10000.00',
+      'Anthropic,A-1,2026-12-01,2026-11-01,2026-11-30,USD,9325.00,2,Credit,discount,-500.00',
+      'Anthropic,A-1,2026-12-01,2026-11-01,2026-11-30,USD,9325.00,3,Credit,credit,-300.00',
+      'Anthropic,A-1,2026-12-01,2026-11-01,2026-11-30,USD,9325.00,4,Tax,,125.00',
+    ].join('\n');
+    const b = await parse('generic_invoice_csv', 'typed.csv', bytes(typed));
+    expect(b.errors).toEqual([]);
+    expect(b.invoices![0].lines.map((l) => [l.charge_category, l.charge_type])).toEqual([
+      ['Usage', 'usage'],
+      ['Credit', 'discount'],
+      ['Credit', 'credit'],
+      ['Tax', null],
+    ]);
+
+    const untyped = [
+      'vendor,invoice_number,invoice_date,billing_period_start,billing_period_end,currency,invoice_total,line_number,charge_category,line_amount',
+      'Cursor,C-9,2026-11-01,2026-10-01,2026-10-31,USD,10.00,1,Usage,10.00',
+    ].join('\n');
+    const u = await parse('generic_invoice_csv', 'untyped.csv', bytes(untyped));
+    expect(u.invoices![0].lines[0].charge_type).toBeNull();
+  });
+
   it('rejects an invoice whose lines do not add up to its total', async () => {
     const csv = [
       'vendor,invoice_number,invoice_date,billing_period_start,billing_period_end,currency,invoice_total,line_number,charge_category,line_amount',

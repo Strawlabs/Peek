@@ -91,7 +91,7 @@ On the same data the engine gives the same split as `run_assignment_v0`, to the 
 - **A new `allocation` table, not an in-place change to `cost_assignment`.** The plan says allocation "extends" `cost_assignment`. But the S3 pilot's assignment run, report and client-writable policies depend on `cost_assignment` as it is. `allocation` takes its shape plus the new columns, so the pilot is unaffected.
   - Cost cells come first.
   - Seat charges (seat → person, the S3 method) move here with the engine in W3.4.
-  - Credits (`unapplied_credit`) move here with financial adjustments in W3.5.
+  - Credits went to financial adjustments instead (W3.5, [reconciliation.md](reconciliation.md)). Allocation rows stay non-negative; a credit larger than its scope's cost shows as an `unapplied_credit` line of the financial view, not as an allocation row.
 - **The conservation key uses a `dimension` column.** v3.2.1 §4.1 keys conservation by target type, but gives each dimension its own Unattributed row. An Unattributed row therefore has to say which dimension it belongs to, so `dimension` carries the spec's target type in that key.
 - **Epochs are reserved when the run begins**, so factor rows carry their epoch. A run that doesn't commit rolls back with its epoch, so committed epochs have no gaps.
 - **Ambiguous cells are not attributed directly.** If a cell's facts carry more than one scope or key, the cell records none. Eligibility then sees no workspace or key and fails closed.
@@ -101,7 +101,7 @@ On the same data the engine gives the same split as `run_assignment_v0`, to the 
 - **The person dimension is by binding only.** Weighting people by Claude Code actor usage needs runtime weights, so it comes with them.
 - **Seat charges are a second source kind in `allocation`** (`source_kind = 'seat_charge'`, `charge_id` instead of `cell_key`), allocated to people only. Conservation, completeness and "unchanged since begin" apply per charge as they do per cell. Usage cells and seat charges are summed apart in the run summary (`by_dimension` is cells only; `seat_charges` is its own block).
 - **A seat charge whose line names a team goes to Unattributed.** S3 assigned it to the team, but teams are not an allocation target: a team is a roll-up of people (`person.team`), and splitting the charge across the team's people is a rule the spec does not give.
-- **Seat credits are not allocated here.** A seat line with a negative effective cost is a financial adjustment (v3.1 §2, W3.5). The run summary counts them (`credits_not_allocated`).
+- **Seat credits are not allocated here.** A seat line with a negative effective cost is a financial adjustment (v3.1 §2, W3.5: see [reconciliation.md](reconciliation.md)). The run summary counts them (`credits_not_allocated`).
 - **Which run's seat rows are current.** Each run takes every seat charge whose period overlaps its days, so a daily sync re-allocates the month's seat fees with the latest usage. The latest committed epoch that took a charge holds its current split.
 - **The S3 pilot is unchanged.** `run_assignment_v0` still writes to `cost_assignment`, and the pilot report reads it until the W4.4/4.5 report moves to `allocation`.
 
