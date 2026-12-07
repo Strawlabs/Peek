@@ -2,7 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { useAppState } from '../context/StateContext';
 import { supabase } from '../lib/supabase';
 import type { LucideIcon } from 'lucide-react';
-import { Activity, Eye, History, KeyRound, Lock, Plug, Receipt, RefreshCw } from 'lucide-react';
+import { Activity, Eye, History, KeyRound, Lock, Plug, Receipt, RefreshCw, ShieldCheck, Unplug } from 'lucide-react';
 import { formatDate, formatPeriod } from '../lib/format';
 import { EmptyState, InlineAlert, PageHeader, Panel, StatusBadge, type Tone } from './ui';
 import { btn, fieldLabel, input, table } from './ui/styles';
@@ -15,8 +15,11 @@ import { useSetupProgress } from '../lib/useSetupProgress';
 // Feed (metadata only: never chats, files or transcripts). Owners and admins
 // only (the function and RLS enforce this too).
 //
-// The key lives only in this page's memory: it is sent over HTTPS for each
-// action and never stored by Peek or the browser.
+// Test and sync keep the key in this page's memory only: it is sent over
+// HTTPS for each action. "Keep connected" instead hands it once to the
+// credential-intake function, which stores it encrypted (envelope encryption
+// under a Cloud KMS key that only the ingestion worker can use) so Peek can
+// refresh on a schedule. Storing needs a sign-in in the last 5 minutes.
 
 type CapabilityStatus = 'ok' | 'forbidden' | 'not_available' | 'unauthorized' | 'hipaa_unsupported' | 'error';
 interface Capability { adapter: string; status: CapabilityStatus; http_status: number | null; note: string | null }
@@ -55,6 +58,8 @@ const CHECK_LABELS: Record<string, string> = {
 interface ConnectorRow {
   id: string; name: string; family: string; key_fingerprint: string; status: string;
   last_probe_at: string | null; last_sync_at: string | null; complete_through: string | null; capabilities: Capability[];
+  credential_status: 'none' | 'stored' | 'revoked'; credential_version: number | null;
+  credential_stored_at: string | null; credential_expires_at: string | null;
 }
 interface SyncRunRow {
   id: string; adapter: string; window_start: string; window_end: string; status: string; rows_read: number; created_at: string;
@@ -105,8 +110,8 @@ function previousMonth(): { start: string; end: string } {
 }
 const fmtTime = (iso: string | null) => (iso ? new Date(iso).toLocaleString() : '—');
 
-async function invoke(body: Record<string, unknown>): Promise<ActionResult> {
-  const { data, error } = await supabase.functions.invoke('anthropic-sync', { body });
+async function invoke(body: Record<string, unknown>, fn = 'anthropic-sync'): Promise<ActionResult> {
+  const { data, error } = await supabase.functions.invoke(fn, { body });
   if (!error) return (data ?? {}) as ActionResult;
   const ctx = (error as { context?: Response }).context;
   try {
@@ -126,8 +131,16 @@ export const AnthropicConnectScreen: React.FC<{ setScreen: (screen: string) => v
   const [name, setName] = useState('');
   const [start, setStart] = useState(range.start);
   const [end, setEnd] = useState(range.end);
-  const [busy, setBusy] = useState<'probe' | 'sync' | null>(null);
-  const [result, setResult] = useState<{ action: 'probe' | 'sync'; data: ActionResult } | null>(null);
+  const [busy, setBusy] = useState<'probe' | 'sync' | 'store' | null>(null);
+  const [result, setResult] = useState<{ action: 'probe' | 'sync' | 'store'; data: ActionResult } | null>(null);
+  const [expiresOn, setExpiresOn] = useState('');
+  const [tomorrow] = useState(() => new Date(Date.now() + 86_400_000).toISOString().slice(0, 10));
+  // Store the key for this existing connection (rotation) instead of a new one.
+  const [replaceId, setReplaceId] = useState<string | null>(null);
+  // Storing a key needs a recent sign-in: ask for the password, then retry.
+  const [reauth, setReauth] = useState<{ password: string; error: string | null; busy: boolean } | null>(null);
+  const [revoking, setRevoking] = useState<string | null>(null);
+  const [confirmRevoke, setConfirmRevoke] = useState<string | null>(null);
   const [connectors, setConnectors] = useState<ConnectorRow[]>([]);
   const [runs, setRuns] = useState<SyncRunRow[]>([]);
   const [version, setVersion] = useState(0);
@@ -152,7 +165,7 @@ export const AnthropicConnectScreen: React.FC<{ setScreen: (screen: string) => v
     if (orgId) {
       void Promise.all([
         supabase.from('connector')
-          .select('id, name, family, key_fingerprint, status, last_probe_at, last_sync_at, complete_through, capabilities')
+          .select('id, name, family, key_fingerprint, status, last_probe_at, last_sync_at, complete_through, capabilities, credential_status, credential_version, credential_stored_at, credential_expires_at')
           .eq('org_id', orgId).eq('provider', 'anthropic').order('created_at'),
         supabase.from('sync_run')
           .select('id, adapter, window_start, window_end, status, rows_read, created_at')
@@ -181,6 +194,55 @@ export const AnthropicConnectScreen: React.FC<{ setScreen: (screen: string) => v
     setVersion((v) => v + 1);
   };
 
+  const store = async () => {
+    if (!secret.trim()) return;
+    setBusy('store');
+    setResult(null);
+    const data = await invoke({
+      action: 'store', org_id: orgId, kind,
+      credential: { type: kind === 'compliance' ? 'api_key' : credType, value: secret.trim() },
+      ...(name.trim() ? { name: name.trim() } : {}),
+      ...(expiresOn ? { expires_at: `${expiresOn}T23:59:59Z` } : {}),
+      ...(replaceId ? { connector_id: replaceId } : {}),
+    }, 'credential-intake');
+    setBusy(null);
+    if (data.code === 'reauth_required') {
+      setReauth({ password: '', error: null, busy: false });
+      return;
+    }
+    setResult({ action: 'store', data });
+    if (!data.error) {
+      setSecret('');
+      setReplaceId(null);
+    }
+    setVersion((v) => v + 1);
+  };
+
+  const confirmPassword = async () => {
+    if (!reauth?.password) return;
+    setReauth({ ...reauth, busy: true, error: null });
+    const { data: u } = await supabase.auth.getUser();
+    const email = u.user?.email;
+    const { error } = email
+      ? await supabase.auth.signInWithPassword({ email, password: reauth.password })
+      : { error: new Error('no email') };
+    if (error) {
+      setReauth({ password: '', busy: false, error: email ? 'That password is not right.' : 'Sign out and sign in again, then store the key.' });
+      return;
+    }
+    setReauth(null);
+    await store();
+  };
+
+  const revoke = async (connectorId: string) => {
+    setRevoking(connectorId);
+    setConfirmRevoke(null);
+    const data = await invoke({ action: 'revoke', org_id: orgId, connector_id: connectorId }, 'credential-intake');
+    setRevoking(null);
+    setResult({ action: 'store', data: data.error ? data : { ...data, revoked: true } });
+    setVersion((v) => v + 1);
+  };
+
   const r = result?.data;
   const failed = !!r?.error;
   // An Enterprise sync also returns the members load; show its counts too.
@@ -198,7 +260,8 @@ export const AnthropicConnectScreen: React.FC<{ setScreen: (screen: string) => v
       {!setup.loading && <SetupChecklist {...setup} setScreen={setScreen} currentScreen="anthropic-connect" />}
 
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-5">
-        <Panel className="lg:col-span-3" title="Credential" description="Used for this session only">
+        <Panel className="lg:col-span-3" title="Credential"
+          description={replaceId ? `Replacing the key of ${connectors.find((c) => c.id === replaceId)?.name ?? 'a connection'}` : 'Test or sync for this session, or keep connected'}>
           <div className="space-y-4">
             <div className="flex flex-wrap items-center gap-3">
               <div role="radiogroup" aria-label="Key type" className="inline-flex rounded-lg bg-surface-container-high p-0.5">
@@ -239,8 +302,40 @@ export const AnthropicConnectScreen: React.FC<{ setScreen: (screen: string) => v
 
             <p className="flex items-start gap-2 text-body-sm text-on-surface-variant">
               <Lock aria-hidden className="mt-0.5 size-4 shrink-0 text-positive" />
-              <span>Peek does not store this key. It is sent for each action and kept only while this page is open; Peek saves a fingerprint (<code className="font-mono text-label-sm">sk-ant-admin01-…1234</code>) to recognise the connection.</span>
+              <span><strong className="font-medium text-on-surface">Test</strong> and <strong className="font-medium text-on-surface">Sync</strong> keep the key in this page only; Peek saves a fingerprint (<code className="font-mono text-label-sm">sk-ant-admin01-…1234</code>) to recognise the connection. <strong className="font-medium text-on-surface">Keep connected</strong> stores it encrypted so Peek refreshes on a schedule; only Peek's ingestion service can decrypt it, and Disconnect destroys it.</span>
             </p>
+
+            <div className="flex flex-wrap items-end gap-3 rounded-lg bg-surface-container-high/50 p-3">
+              <label>
+                <span className={fieldLabel}>Key expires on (optional)</span>
+                <input type="date" value={expiresOn} onChange={(e) => setExpiresOn(e.target.value)} className={`${input} w-44`}
+                  min={tomorrow} />
+              </label>
+              <button type="button" onClick={() => void store()} disabled={!secret.trim() || !!busy || !orgId} className={btn.secondary}>
+                {busy === 'store' ? <RefreshCw aria-hidden className="size-4 animate-spin" /> : <ShieldCheck aria-hidden className="size-4" />}
+                {busy === 'store' ? 'Storing…' : replaceId ? 'Replace stored key' : 'Keep connected'}
+              </button>
+              {replaceId && (
+                <button type="button" onClick={() => setReplaceId(null)} className={btn.ghost}>Cancel replacing</button>
+              )}
+              <p className="w-full text-label-sm text-on-surface-variant">Set the same expiry as the key (90 days or less recommended); Peek reminds you before it ends.</p>
+            </div>
+
+            {reauth && (
+              <form className="space-y-2 rounded-lg border border-outline-variant p-3" onSubmit={(e) => { e.preventDefault(); void confirmPassword(); }}>
+                <p className="text-body-sm text-on-surface">Confirm your password to store a provider key.</p>
+                <div className="flex flex-wrap items-end gap-3">
+                  <label className="min-w-56 flex-1">
+                    <span className={fieldLabel}>Your Peek password</span>
+                    <input type="password" autoComplete="current-password" value={reauth.password}
+                      onChange={(e) => setReauth({ ...reauth, password: e.target.value })} className={input} />
+                  </label>
+                  <button type="submit" disabled={!reauth.password || reauth.busy} className={btn.primary}>{reauth.busy ? 'Checking…' : 'Confirm and store'}</button>
+                  <button type="button" onClick={() => setReauth(null)} className={btn.ghost}>Cancel</button>
+                </div>
+                {reauth.error && <p className="text-label-sm text-negative">{reauth.error}</p>}
+              </form>
+            )}
 
             <div className="flex flex-wrap items-end gap-3 border-t border-outline-variant pt-4">
               <button type="button" onClick={() => void run('probe')} disabled={!secret.trim() || !!busy || !orgId} className={btn.secondary}>
@@ -286,7 +381,7 @@ export const AnthropicConnectScreen: React.FC<{ setScreen: (screen: string) => v
             </div>
           </dl>
           <ul className="mt-4 space-y-2.5 border-t border-outline-variant pt-4 text-body-sm">
-            <Assurance icon={Lock} text="The key is never stored, only its fingerprint" />
+            <Assurance icon={Lock} text="Stored keys are encrypted with a Cloud KMS key that only Peek's ingestion service is permitted to use" />
             <Assurance icon={Eye} text="Read-only scopes; Peek changes nothing in Anthropic" />
             <Assurance icon={Receipt} text="Invoices stay the authority for money: reported cost is a measure, never added to spend" />
           </ul>
@@ -296,11 +391,11 @@ export const AnthropicConnectScreen: React.FC<{ setScreen: (screen: string) => v
       {result && r && (
         <div aria-live="polite">
           <Panel
-            title={result.action === 'probe' ? 'Connection test' : 'Sync'}
+            title={result.action === 'probe' ? 'Connection test' : result.action === 'store' ? (r.revoked ? 'Disconnected' : 'Keep connected') : 'Sync'}
             description={[r.organization?.name, r.family ? FAMILY_LABELS[r.family] ?? r.family : null].filter(Boolean).join(' · ') || undefined}
             actions={failed
               ? <StatusBadge tone="negative">Failed</StatusBadge>
-              : result.action === 'probe' ? <StatusBadge tone="positive">Done</StatusBadge>
+              : result.action !== 'sync' ? <StatusBadge tone="positive">Done</StatusBadge>
                 : <StatusBadge tone={status(r.status ?? '').tone}>{status(r.status ?? '').text}</StatusBadge>}
           >
             <div className="space-y-4">
@@ -310,6 +405,15 @@ export const AnthropicConnectScreen: React.FC<{ setScreen: (screen: string) => v
                   {r.detail && <>Anthropic said: {r.detail}</>}
                 </InlineAlert>
               )}
+              {result.action === 'store' && !failed && (r.revoked
+                ? <p className="text-body-sm text-on-surface">The stored key was destroyed ({String(r.versions_shredded ?? 0)} version{r.versions_shredded === 1 ? '' : 's'}). Scheduled refresh has stopped; data already loaded stays. Revoke the key in Anthropic too.</p>
+                : <p className="text-body-sm text-on-surface">
+                    {(r.credential as { rotated?: boolean } | undefined)?.rotated
+                      ? 'The new key is stored. The previous one is kept for 24 hours so a running sync can finish, then destroyed.'
+                      : 'The key is stored encrypted. Peek will refresh this connection on a schedule.'}
+                    {(r.credential as { expires_at?: string | null } | undefined)?.expires_at
+                      ? ` It expires on ${formatDate((r.credential as { expires_at: string }).expires_at)}.` : ''}
+                  </p>)}
               {!r.error && r.detail && <p className="text-body-sm text-on-surface-variant">Anthropic said: {r.detail}</p>}
 
               {r.capabilities && (
@@ -403,6 +507,34 @@ export const AnthropicConnectScreen: React.FC<{ setScreen: (screen: string) => v
                   </div>
                   <div className="text-label-sm text-on-surface-variant">
                     Last sync {fmtTime(c.last_sync_at)} · complete through {fmtTime(c.complete_through)}
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2 pt-1">
+                    {c.credential_status === 'stored' ? (
+                      <StatusBadge tone="positive" title={`Stored ${fmtTime(c.credential_stored_at)}`}>
+                        {`Key stored · v${c.credential_version}${c.credential_expires_at ? ` · expires ${formatDate(c.credential_expires_at)}` : ''}`}
+                      </StatusBadge>
+                    ) : c.credential_status === 'revoked' ? (
+                      <StatusBadge tone="neutral">Key destroyed</StatusBadge>
+                    ) : (
+                      <StatusBadge tone="neutral">Key used per session</StatusBadge>
+                    )}
+                    <span className="ml-auto flex gap-1">
+                      <button type="button" className={`${btn.ghost} h-7 px-2 text-label-sm`}
+                        onClick={() => { setReplaceId(c.id); setKind(c.family === 'claude_compliance' ? 'compliance' : 'analytics'); setResult(null); }}>
+                        {c.credential_status === 'stored' ? 'Replace key' : 'Keep connected'}
+                      </button>
+                      {c.credential_status === 'stored' && (confirmRevoke === c.id ? (
+                        <>
+                          <button type="button" className={`${btn.ghost} h-7 px-2 text-label-sm text-negative`} disabled={revoking === c.id}
+                            onClick={() => void revoke(c.id)}>{revoking === c.id ? 'Disconnecting…' : 'Destroy key'}</button>
+                          <button type="button" className={`${btn.ghost} h-7 px-2 text-label-sm`} onClick={() => setConfirmRevoke(null)}>Cancel</button>
+                        </>
+                      ) : (
+                        <button type="button" className={`${btn.ghost} h-7 px-2 text-label-sm`} onClick={() => setConfirmRevoke(c.id)}>
+                          <Unplug aria-hidden className="size-3.5" /> Disconnect
+                        </button>
+                      ))}
+                    </span>
                   </div>
                 </li>
               ))}

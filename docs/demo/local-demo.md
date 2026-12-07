@@ -29,6 +29,12 @@ PEEK_ANTHROPIC_MOCK=1
 
 Never set these in a deployed project.
 
+To try **Keep connected** (stored, encrypted keys), create a local key-encryption key first. It adds three lines to that file and writes the private half to `services/ingestion-worker/.env.local`; both are git-ignored:
+
+```bash
+node scripts/dev-kek.mjs
+```
+
 In a second terminal:
 
 ```bash
