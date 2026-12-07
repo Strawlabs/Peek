@@ -2,12 +2,16 @@ import React, { useEffect, useState } from 'react';
 import { useAppState } from '../context/StateContext';
 import { supabase } from '../lib/supabase';
 import type { LucideIcon } from 'lucide-react';
-import { Activity, Eye, History, KeyRound, Lock, Plug, Receipt, RefreshCw, ShieldCheck, Unplug } from 'lucide-react';
+import { Activity, BellRing, Eye, History, KeyRound, ListChecks, Lock, Pause, Play, Plug, Receipt, RefreshCw, ShieldCheck, Unplug } from 'lucide-react';
 import { formatDate, formatPeriod } from '../lib/format';
 import { EmptyState, InlineAlert, PageHeader, Panel, StatusBadge, type Tone } from './ui';
 import { btn, fieldLabel, input, table } from './ui/styles';
 import { SetupChecklist } from './SetupChecklist';
 import { useSetupProgress } from '../lib/useSetupProgress';
+import {
+  ALERT_TONE, TASK_KIND, TASK_STATUS, hasOpenTasks, historyProgress, scheduleSummary, syncNowWindow,
+  type IngestAlertRow, type IngestTaskRow, type PausedReason, type ScheduleState,
+} from '../lib/ingestSchedule';
 
 // Connect a Claude Console or Claude Enterprise organization and sync its
 // usage and cost through the anthropic-sync edge function. An Enterprise
@@ -60,6 +64,7 @@ interface ConnectorRow {
   last_probe_at: string | null; last_sync_at: string | null; complete_through: string | null; capabilities: Capability[];
   credential_status: 'none' | 'stored' | 'revoked'; credential_version: number | null;
   credential_stored_at: string | null; credential_expires_at: string | null;
+  schedule_state: ScheduleState; schedule_paused_reason: PausedReason | null; next_run_at: string | null;
 }
 interface SyncRunRow {
   id: string; adapter: string; window_start: string; window_end: string; status: string; rows_read: number; created_at: string;
@@ -144,6 +149,12 @@ export const AnthropicConnectScreen: React.FC<{ setScreen: (screen: string) => v
   const [connectors, setConnectors] = useState<ConnectorRow[]>([]);
   const [runs, setRuns] = useState<SyncRunRow[]>([]);
   const [version, setVersion] = useState(0);
+  const [tasks, setTasks] = useState<IngestTaskRow[]>([]);
+  const [alerts, setAlerts] = useState<IngestAlertRow[]>([]);
+  // Re-reads connectors, tasks and alerts only (not the setup checklist) while tasks are open.
+  const [pollTick, setPollTick] = useState(0);
+  const [scheduleBusy, setScheduleBusy] = useState<string | null>(null);
+  const [scheduleMsg, setScheduleMsg] = useState<{ connectorId: string; text: string; tone: Tone } | null>(null);
   const setup = useSetupProgress(orgId, version);
 
   // Default the sync window to the loaded invoices' period until the user edits the dates.
@@ -165,19 +176,61 @@ export const AnthropicConnectScreen: React.FC<{ setScreen: (screen: string) => v
     if (orgId) {
       void Promise.all([
         supabase.from('connector')
-          .select('id, name, family, key_fingerprint, status, last_probe_at, last_sync_at, complete_through, capabilities, credential_status, credential_version, credential_stored_at, credential_expires_at')
+          .select('id, name, family, key_fingerprint, status, last_probe_at, last_sync_at, complete_through, capabilities, credential_status, credential_version, credential_stored_at, credential_expires_at, schedule_state, schedule_paused_reason, next_run_at')
           .eq('org_id', orgId).eq('provider', 'anthropic').order('created_at'),
         supabase.from('sync_run')
           .select('id, adapter, window_start, window_end, status, rows_read, created_at')
           .eq('org_id', orgId).order('created_at', { ascending: false }).limit(12),
-      ]).then(([c, r]) => {
+        supabase.from('ingest_task')
+          .select('id, connector_id, kind, status, window_start, window_end, attempts, max_attempts, run_after, finished_at, created_at, last_error')
+          .eq('org_id', orgId).order('created_at', { ascending: false }).limit(100),
+        supabase.from('ingest_alert')
+          .select('id, connector_id, kind, severity, message, created_at')
+          .eq('org_id', orgId).order('created_at', { ascending: false }).limit(8),
+      ]).then(([c, r, t, a]) => {
         if (!live) return;
         setConnectors((c.data ?? []) as ConnectorRow[]);
         setRuns((r.data ?? []) as SyncRunRow[]);
+        setTasks((t.data ?? []) as IngestTaskRow[]);
+        setAlerts((a.data ?? []) as IngestAlertRow[]);
       });
     }
     return () => { live = false; };
-  }, [orgId, version]);
+  }, [orgId, version, pollTick]);
+
+  // While history or a sync is queued or running, refresh the view every 15 s.
+  const polling = hasOpenTasks(tasks);
+  useEffect(() => {
+    if (!polling) return;
+    const h = setInterval(() => setPollTick((n) => n + 1), 15_000);
+    return () => clearInterval(h);
+  }, [polling]);
+
+  const requestSync = async (c: ConnectorRow) => {
+    const today = new Date().toISOString().slice(0, 10);
+    const w = c.family === 'claude_compliance' ? null : syncNowWindow(start, end, today);
+    if (c.family !== 'claude_compliance' && !w) {
+      setScheduleMsg({ connectorId: c.id, text: 'Choose a sync window that starts on or before today.', tone: 'warning' });
+      return;
+    }
+    setScheduleBusy(c.id);
+    const { error } = await supabase.rpc('ingest_request_sync', {
+      p_org_id: orgId, p_connector_id: c.id, p_start: w?.start ?? null, p_end: w?.end ?? null,
+    });
+    setScheduleBusy(null);
+    setScheduleMsg(error
+      ? { connectorId: c.id, text: sentenceCase(error.message), tone: 'negative' }
+      : { connectorId: c.id, text: w ? `Queued: ${w.start} to ${w.end}. It runs ahead of the schedule.` : 'Queued. It runs ahead of the schedule.', tone: 'positive' });
+    setPollTick((n) => n + 1);
+  };
+
+  const setSchedule = async (c: ConnectorRow, active: boolean) => {
+    setScheduleBusy(c.id);
+    const { error } = await supabase.rpc('ingest_set_schedule', { p_org_id: orgId, p_connector_id: c.id, p_active: active });
+    setScheduleBusy(null);
+    setScheduleMsg(error ? { connectorId: c.id, text: sentenceCase(error.message), tone: 'negative' } : null);
+    setPollTick((n) => n + 1);
+  };
 
   const run = async (action: 'probe' | 'sync') => {
     if (!secret.trim()) return;
@@ -490,6 +543,21 @@ export const AnthropicConnectScreen: React.FC<{ setScreen: (screen: string) => v
         </div>
       )}
 
+      {alerts.length > 0 && (
+        <Panel title="Alerts" description="What Peek's background refresh needs you to know">
+          <ul className="divide-y divide-outline-variant">
+            {alerts.map((a) => (
+              <li key={a.id} className="flex items-start gap-3 py-2.5 first:pt-0 last:pb-0 text-body-sm">
+                <BellRing aria-hidden className="mt-0.5 size-4 shrink-0 text-on-surface-variant" />
+                <span className="min-w-0 flex-1 text-on-surface">{a.message}</span>
+                <span className="shrink-0 text-label-sm text-on-surface-variant">{fmtTime(a.created_at)}</span>
+                <StatusBadge tone={ALERT_TONE[a.severity]}>{a.severity === 'critical' ? 'Action needed' : a.severity === 'warning' ? 'Warning' : 'Info'}</StatusBadge>
+              </li>
+            ))}
+          </ul>
+        </Panel>
+      )}
+
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-5">
         <Panel className="lg:col-span-2" title="Connections">
           {connectors.length === 0 ? (
@@ -508,6 +576,9 @@ export const AnthropicConnectScreen: React.FC<{ setScreen: (screen: string) => v
                   <div className="text-label-sm text-on-surface-variant">
                     Last sync {fmtTime(c.last_sync_at)} · complete through {fmtTime(c.complete_through)}
                   </div>
+                  <ScheduleBlock c={c} tasks={tasks} busy={scheduleBusy === c.id}
+                    msg={scheduleMsg?.connectorId === c.id ? scheduleMsg : null}
+                    onSync={() => void requestSync(c)} onPause={() => void setSchedule(c, false)} onResume={() => void setSchedule(c, true)} />
                   <div className="flex flex-wrap items-center gap-2 pt-1">
                     {c.credential_status === 'stored' ? (
                       <StatusBadge tone="positive" title={`Stored ${fmtTime(c.credential_stored_at)}`}>
@@ -568,10 +639,94 @@ export const AnthropicConnectScreen: React.FC<{ setScreen: (screen: string) => v
           )}
         </Panel>
       </div>
+
+      {tasks.length > 0 && (
+        <Panel title="Background refresh" description={polling ? 'Updating every 15 seconds while work is queued or running' : 'Latest tasks run by Peek\'s ingestion service'}>
+          <div className="-mx-5 overflow-x-auto px-5">
+            <table className={`${table.root} min-w-[36rem]`}>
+              <thead className={table.head}>
+                <tr>
+                  <th className={`${table.th} text-left`}>Connection</th><th className={`${table.th} text-left`}>Task</th>
+                  <th className={`${table.th} text-left`}>Window</th><th className={`${table.th} text-right`}>Attempts</th>
+                  <th className={`${table.th} text-right`}>When</th><th className={`${table.th} text-right`}>Status</th>
+                </tr>
+              </thead>
+              <tbody>
+                {tasks.filter((t) => t.status !== 'cancelled').slice(0, 12).map((t) => (
+                  <tr key={t.id} className={table.row}>
+                    <td className={`${table.td} text-on-surface`}>{connectors.find((c) => c.id === t.connector_id)?.name ?? '—'}</td>
+                    <td className={`${table.td} text-on-surface`}>{TASK_KIND[t.kind]}</td>
+                    <td className={`${table.td} num text-label-sm text-on-surface-variant`}>{t.window_start ? `${t.window_start} → ${t.window_end}` : 'From the newest record'}</td>
+                    <td className={`${table.td} num text-right`}>{t.attempts}/{t.max_attempts}</td>
+                    <td className={`${table.td} num text-right text-label-sm text-on-surface-variant`}>{fmtTime(t.finished_at ?? t.run_after)}</td>
+                    <td className={`${table.td} text-right`} title={t.last_error?.kind}>
+                      <StatusBadge tone={TASK_STATUS[t.status].tone}>{TASK_STATUS[t.status].text}</StatusBadge>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </Panel>
+      )}
     </div>
   );
 };
 
+const ScheduleBlock: React.FC<{
+  c: ConnectorRow; tasks: IngestTaskRow[]; busy: boolean; msg: { text: string; tone: Tone } | null;
+  onSync: () => void; onPause: () => void; onResume: () => void;
+}> = ({ c, tasks, busy, msg, onSync, onPause, onResume }) => {
+  const s = scheduleSummary(c, fmtTime);
+  if (!s) return null;
+  const h = historyProgress(tasks, c.id);
+  const running = tasks.some((t) => t.connector_id === c.id && t.status === 'leased');
+  return (
+    <div className="mt-1 space-y-1.5 rounded-lg bg-surface-container-high px-3 py-2">
+      <div className="flex flex-wrap items-center gap-2">
+        <StatusBadge tone={s.tone}>{s.label}</StatusBadge>
+        {running && <StatusBadge tone="accent">Running now</StatusBadge>}
+        <span className="ml-auto flex gap-1">
+          <button type="button" className={`${btn.ghost} h-7 px-2 text-label-sm`} disabled={busy || (c.schedule_state === 'paused' && !s.canResume)} onClick={onSync}
+            title={c.family === 'claude_compliance' ? 'Read new Activity Feed records now' : 'Sync the window chosen above now'}>
+            <RefreshCw aria-hidden className="size-3.5" /> Sync now
+          </button>
+          {s.canPause && (
+            <button type="button" className={`${btn.ghost} h-7 px-2 text-label-sm`} disabled={busy} onClick={onPause}>
+              <Pause aria-hidden className="size-3.5" /> Pause
+            </button>
+          )}
+          {s.canResume && (
+            <button type="button" className={`${btn.ghost} h-7 px-2 text-label-sm`} disabled={busy} onClick={onResume}>
+              <Play aria-hidden className="size-3.5" /> Resume
+            </button>
+          )}
+        </span>
+      </div>
+      {s.detail && <p className="text-label-sm text-on-surface-variant">{s.detail}</p>}
+      {h && (
+        <div className="space-y-1">
+          <div className="flex items-center gap-2 text-label-sm text-on-surface-variant">
+            <ListChecks aria-hidden className="size-3.5" />
+            <span>
+              {h.open === 0 ? 'History loaded' : 'Loading history'}: {h.done} of {h.total} periods of up to 31 days
+              {h.failed > 0 ? ` · ${h.failed} could not load` : ''}
+            </span>
+          </div>
+          {h.open > 0 && (
+            <div className="h-1.5 overflow-hidden rounded-full bg-surface-container" role="progressbar" aria-label="History loaded"
+              aria-valuemin={0} aria-valuemax={h.total} aria-valuenow={h.done}>
+              <div className="h-full rounded-full bg-primary transition-[width]" style={{ width: `${Math.round((h.done / h.total) * 100)}%` }} />
+            </div>
+          )}
+        </div>
+      )}
+      {msg && <p className={`text-label-sm ${msg.tone === 'negative' ? 'text-negative' : msg.tone === 'warning' ? 'text-warning' : 'text-on-surface-variant'}`}>{msg.text}</p>}
+    </div>
+  );
+};
+
+const sentenceCase = (t: string) => (t ? t[0].toUpperCase() + t.slice(1) : t);
 const sentence = (k: string) => { const t = k.replace(/_/g, ' '); return t[0].toUpperCase() + t.slice(1); };
 
 const Assurance: React.FC<{ icon: LucideIcon; text: string }> = ({ icon: Icon, text }) => (

@@ -145,6 +145,25 @@ History windows that have aged past what Anthropic keeps are trimmed, or skipped
 - `supabase/tests/database/ingestion_runtime.test.sql` covers planner, slots, controls, expiry, leases and grants.
 - `supabase/tests/database/ingestion_worker.test.sql` logs in as the real worker role over `dblink` and covers leasing, task context, outcomes and pausing. It commits a small fixture and deletes it again, and needs the local worker password from `supabase/seed.sql`.
 
+## Progress and alerts in the app (W2.6)
+
+On the Anthropic screen (Data sources → Anthropic), each connection with a stored key shows its schedule:
+- **Refreshing automatically**, with the next refresh time, or **Paused** with the reason.
+- History progress: periods loaded, out of the total, and any that could not load.
+- **Running now** while the worker holds one of its tasks.
+
+Controls:
+- **Sync now** (`ingest_request_sync`) syncs the window chosen in the Credential panel, ending no later than today. For Compliance, it reads from the newest record.
+- **Pause** and **Resume** (`ingest_set_schedule`). Resume is not offered for a rejected or expired key, because the fix is **Replace key**.
+
+Panels:
+- **Alerts** lists the latest alerts: history loaded, refresh gave up, paused, and key expiring or expired.
+- **Background refresh** lists the latest tasks.
+
+While anything is queued or running, the page re-reads connectors, tasks and alerts every 15 seconds.
+
+Alerts are in-app only; email waits for the email-provider decision. Display logic is in `src/lib/ingestSchedule.ts`, tested in `src/test/credentials/ingestSchedule.test.ts`.
+
 ## Deployment on Google Cloud (W2.5)
 
 `deploy/gcp/` holds the runbook (`README.md`) and two scripts that print their plan unless `APPLY=1` is set.
