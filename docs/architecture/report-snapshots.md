@@ -72,6 +72,6 @@ The email provider has not been chosen yet. Resend is wired in only because the 
 ## Gaps
 
 - Live sending has not been exercised: no provider key is configured locally.
-- The older unauthenticated `send-report-email` function is unchanged; it is fixed in the W5.5 security pass.
+- The older `send-report-email` function (Reports screen) was made links-only, members-only and owner/admin-only in the W5.5 security pass (`docs/architecture/security-pass-w5.md`).
 - Older pilot snapshots (`kind = 'pilot'`) still hold emails in `idle_seats`. Erasure handles them in W5.2.
 - Opening a link for another organization does not switch organizations automatically.

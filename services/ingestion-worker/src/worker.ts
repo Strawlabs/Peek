@@ -16,6 +16,7 @@ import { SyncInputError } from '../../../supabase/functions/_shared/anthropic/sy
 import { RunFailure, runAnalyticsSync, runComplianceSync, type IngestPort } from '../../../supabase/functions/_shared/anthropic/run.ts';
 import type { OrgFamily } from '../../../supabase/functions/_shared/anthropic/normalize.ts';
 import type { AllocationSummary } from './allocation/run.ts';
+import { redactSecrets } from '../../../supabase/functions/_shared/redact.ts';
 import { EnvelopeError, openSecret, type DekUnwrapper, type Envelope } from '../../../supabase/functions/_shared/crypto/envelope.ts';
 
 export interface Lease {
@@ -71,10 +72,7 @@ const addDays = (d: string, n: number) => new Date(Date.parse(`${d}T00:00:00Z`) 
 
 /** Redacts anything that looks like a credential before it reaches a log line or the database. */
 export function scrub(text: string): string {
-  return text
-    .replace(/sk-ant-[A-Za-z0-9_.-]+/g, 'sk-ant-[redacted]')
-    .replace(/sk-[A-Za-z0-9_-]{16,}/g, 'sk-[redacted]')
-    .replace(/Bearer\s+\S+/gi, 'Bearer [redacted]');
+  return redactSecrets(text);
 }
 
 /** Decides what a failure means for the task. */
