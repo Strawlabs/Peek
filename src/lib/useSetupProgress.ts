@@ -25,7 +25,7 @@ export function useSetupProgress(orgId: string, refreshKey: unknown = 0) {
       void Promise.all([
         supabase.from('raw_manifest').select('source_kind, period_start, period_end, received_at')
           .eq('org_id', orgId).eq('status', 'loaded').order('received_at', { ascending: false }).limit(200),
-        supabase.from('report_snapshot').select('id').eq('org_id', orgId).limit(1),
+        supabase.from('report_snapshot').select('id').eq('org_id', orgId).eq('kind', 'pilot').limit(1),
       ]).then(([m, r]) => {
         if (!live) return;
         const rows = (m.data ?? []) as { source_kind: string; period_start: string | null; period_end: string | null }[];
