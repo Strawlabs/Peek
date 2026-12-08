@@ -188,3 +188,43 @@ jobs:
             exit 1
           fi
           echo "✅ No real .env secret files tracked in git"
+
+  # ──────────────────────────────────────────────────────────────
+  # Job 5: Ingestion worker on Deno (the runtime it ships on)
+  # ──────────────────────────────────────────────────────────────
+  worker-deno:
+    name: Worker — Deno check & tests
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: services/ingestion-worker
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Deno (same version as the worker image)
+        uses: denoland/setup-deno@v2
+        with:
+          deno-version: v2.1.4
+
+      - name: Type-check the worker and its tests
+        run: deno check --frozen main.ts worker_test.ts
+
+      # Task loop, envelope opening and the Anthropic client against the
+      # in-process mock and recorded faults (429, 410, 403, HIPAA 400, outage,
+      # revoked key). No permissions: nothing reaches the network.
+      - name: Deno tests
+        run: deno test --frozen worker_test.ts
+
+  # ──────────────────────────────────────────────────────────────
+  # Job 6: Worked examples of the target architecture
+  # ──────────────────────────────────────────────────────────────
+  examples:
+    name: Architecture — worked examples
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Validate every worked example (exact decimals)
+        run: python3 -I scripts/validate_examples.py
