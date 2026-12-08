@@ -105,6 +105,24 @@ Deno.test('worker: opens the sealed key, syncs the window, reports counts only, 
   assert(!(await runOnce(deps)), 'queue empty afterwards');
 });
 
+Deno.test('worker: an allocate task runs the allocation alone, with no key and no provider call', async () => {
+  const { deps, calls } = await setup();
+  let leased = 0;
+  deps.db.lease = async () => (leased++ === 0 ? {
+    task: { id: 'ta', org_id: 'org_d', connector_id: null, kind: 'allocate', window_start: '2026-11-08', window_end: '2026-12-07', attempts: 1, max_attempts: 5 },
+    connector: null, credential: null, context: {},
+  } : null);
+  let fetched = 0;
+  deps.fetchImpl = (async () => { fetched++; throw new Error('no provider call expected'); }) as typeof fetch;
+  const seen: string[] = [];
+  deps.db.allocate = async (task, from, to) => { seen.push(`${task} ${from} ${to}`); return { epoch: 2 } as never; };
+  assert(await runOnce(deps), 'a task was run');
+  assertEquals(seen, ['ta 2026-11-08 2026-12-07'], 'allocated the task window');
+  assertEquals(fetched, 0, 'Anthropic not called');
+  assertEquals(calls.rpc, [], 'no ingest write');
+  assertEquals(calls.finish.map((f) => f.outcome), ['succeeded'], 'task succeeded');
+});
+
 Deno.test('worker: a key sealed for another connector does not open, and Anthropic is not called', async () => {
   const s = await setup();
   const orig = s.deps.db.lease;

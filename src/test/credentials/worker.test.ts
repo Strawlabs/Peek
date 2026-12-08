@@ -6,14 +6,14 @@ import { RunFailure, type IngestPort } from '../../../supabase/functions/_shared
 import { SyncInputError } from '../../../supabase/functions/_shared/anthropic/sync.ts';
 import { EnvelopeError, LocalUnwrapper, importKekPublicKey, sealSecret, toBase64 } from '../../../supabase/functions/_shared/crypto/envelope.ts';
 import { checkPath, gcsEvidenceStore } from '../../../services/ingestion-worker/src/evidence.ts';
-import { classify, effectiveWindow, runOnce, scrub, transientRunFailure, type Lease, type Outcome, type WorkerDb } from '../../../services/ingestion-worker/src/worker.ts';
+import { classify, classifyAllocation, effectiveWindow, runOnce, scrub, transientRunFailure, type Lease, type Outcome, type WorkerDb } from '../../../services/ingestion-worker/src/worker.ts';
 
 const pem = (label: string, der: ArrayBuffer) =>
   `-----BEGIN ${label}-----\n${toBase64(new Uint8Array(der)).replace(/(.{64})/g, '$1\n')}\n-----END ${label}-----\n`;
 
 const KEY = 'sk-ant-admin01-demo-console';
 
-async function setup(opts: { secret?: string; window?: [string, string]; family?: Lease['connector']['family']; rpcError?: { code: string; message: string }; baseUrl?: string } = {}) {
+async function setup(opts: { secret?: string; window?: [string, string]; family?: NonNullable<Lease['connector']>['family']; rpcError?: { code: string; message: string }; baseUrl?: string } = {}) {
   const kp = await crypto.subtle.generateKey(
     { name: 'RSA-OAEP', modulusLength: 3072, publicExponent: new Uint8Array([1, 0, 1]), hash: 'SHA-256' }, true, ['encrypt', 'decrypt']);
   const pub = await importKekPublicKey(pem('PUBLIC KEY', await crypto.subtle.exportKey('spki', kp.publicKey)));
@@ -178,6 +178,68 @@ describe('ingestion worker', () => {
     await runOnce(deps);
     expect(calls.finish[0]).toMatchObject({ outcome: 'succeeded', result: { skipped: expect.any(String) } });
     expect(calls.rpc).toHaveLength(0);
+  });
+
+  describe('allocate tasks (re-allocation after a binding change)', () => {
+    const allocLease = (lease: Lease): Lease => ({
+      task: { ...lease.task, id: 'ta', connector_id: null, kind: 'allocate', window_start: '2026-11-08', window_end: '2026-12-07' },
+      connector: null, credential: null, context: {},
+    });
+    const withAllocate = async () => {
+      const s = await setup();
+      const original = await s.deps.db.lease('w', 60);
+      let leased = 0;
+      s.deps.db.lease = async () => (leased++ === 0 ? allocLease(original!) : null);
+      let fetched = 0;
+      s.deps.fetchImpl = (async () => { fetched++; throw new Error('no provider call expected'); }) as typeof fetch;
+      return { ...s, fetched: () => fetched };
+    };
+
+    it('runs the allocation alone: no key, no provider call, no ingest write', async () => {
+      const { deps, calls, fetched, logs } = await withAllocate();
+      const seen: Array<[string, string, string]> = [];
+      const summary = { epoch: 14, cells: 31 } as never;
+      deps.db.allocate = async (task, from, to) => { seen.push([task, from, to]); return summary; };
+      expect(await runOnce(deps)).toBe(true);
+      expect(seen).toEqual([['ta', '2026-11-08', '2026-12-07']]);
+      expect(fetched()).toBe(0);
+      expect(calls.rpc).toEqual([]);
+      expect(calls.evidence).toEqual([]);
+      expect(calls.finish).toEqual([{ outcome: 'succeeded', error: null,
+        result: { window_start: '2026-11-08', window_end: '2026-12-07', allocation: summary } }]);
+      expect(logs.join('\n')).not.toContain(KEY);
+    });
+
+    it('retries a stale snapshot or a lost connection, and fails a refused row', async () => {
+      for (const [err, outcome] of [
+        [Object.assign(new Error('could not serialize access'), { code: '40001' }), 'retry'],
+        [Object.assign(new Error('connection terminated'), { code: '08006' }), 'retry'],
+        [new Error('socket hang up'), 'retry'],
+        [Object.assign(new Error(`cell k is not fully allocated (key ${KEY})`), { code: '23514' }), 'failed'],
+      ] as const) {
+        const { deps, calls } = await withAllocate();
+        deps.db.allocate = async () => { throw err; };
+        await runOnce(deps);
+        expect(calls.finish).toHaveLength(1);
+        expect(calls.finish[0].outcome).toBe(outcome);
+        expect(calls.finish[0].error).toMatchObject({ kind: 'allocation' });
+        expect(JSON.stringify(calls.finish[0].error)).not.toContain(KEY);
+      }
+    });
+
+    it('fails, rather than syncing, when the worker cannot allocate', async () => {
+      const { deps, calls, fetched } = await withAllocate();
+      expect(await runOnce(deps)).toBe(true);
+      expect(fetched()).toBe(0);
+      expect(calls.finish).toEqual([{ outcome: 'failed', result: null, error: { kind: 'allocation', message: 'this worker cannot allocate' } }]);
+    });
+
+    it('classifies allocation failures', () => {
+      expect(classifyAllocation(Object.assign(new Error('x'), { code: '23505', constraint_name: 'alloc_run_org_id_epoch_key' })).outcome).toBe('retry');
+      expect(classifyAllocation(Object.assign(new Error('x'), { code: '23505', constraint_name: 'other' })).outcome).toBe('failed');
+      expect(classifyAllocation(Object.assign(new Error('x'), { code: '57P01' })).outcome).toBe('retry');
+      expect(classifyAllocation(Object.assign(new Error('x'), { code: '42501' })).outcome).toBe('failed');
+    });
   });
 
   it('classifies failures', () => {

@@ -36,6 +36,10 @@ const PROVIDER_BADGE: Record<string, { text: string; tone: Tone }> = {
 const todayUtc = () => new Date().toISOString().slice(0, 10);
 const errText = (m: string) => (m ? m[0].toUpperCase() + m.slice(1) : m);
 
+// A binding change queues a re-allocation of the days it touches
+// (migration 20270116000000); reports pick it up when it finishes.
+const REALLOCATING = 'Peek re-allocates the affected days in the background; reports update within a few minutes.';
+
 export const BindingsScreen: React.FC = () => {
   const { currentOrganization } = useAppState();
   const orgId = currentOrganization.id;
@@ -101,7 +105,7 @@ export const BindingsScreen: React.FC = () => {
 
   const endBinding = async (b: BindingRow, end: string | null, reason: string) => {
     const { error } = await supabase.rpc('binding_revoke', { p_org_id: orgId, p_binding_id: b.id, p_reason: reason, p_end: end });
-    setMessage(error ? { text: errText(error.message), tone: 'negative' } : { text: end ? `Ended from ${formatDate(end)}. Earlier days keep their attribution.` : 'Revoked: it no longer applies to any day.', tone: 'positive' });
+    setMessage(error ? { text: errText(error.message), tone: 'negative' } : { text: `${end ? `Ended from ${formatDate(end)}. Earlier days keep their attribution.` : 'Revoked: it no longer applies to any day.'} ${REALLOCATING}`, tone: 'positive' });
     reload();
   };
 
@@ -149,7 +153,7 @@ export const BindingsScreen: React.FC = () => {
       {subject && (
         <BindForm key={`${subject.type}:${subject.id}`} orgId={orgId} subject={subject} apps={apps.filter((a) => !a.archived_at)} people={people}
           today={today} maxDays={maxDays} onCancel={() => setSubject(null)}
-          onDone={(text) => { setSubject(null); setMessage({ text, tone: 'positive' }); reload(); }}
+          onDone={(text) => { setSubject(null); setMessage({ text: `${text} ${REALLOCATING}`, tone: 'positive' }); reload(); }}
           onAppCreated={reload} />
       )}
 

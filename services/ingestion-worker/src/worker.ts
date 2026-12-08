@@ -9,6 +9,9 @@
 //             database accepts it for this task's org only
 //   finish -> worker_finish with succeeded | retry | failed | auth_failed
 //
+// An `allocate` task (queued when a binding changes) has no connector and no
+// key: the worker only runs the allocation over its window.
+//
 // The decrypted key is held only in this task's scope and is never logged.
 
 import { AnthropicApiError, type Credential } from '../../../supabase/functions/_shared/anthropic/client.ts';
@@ -21,15 +24,17 @@ import { EnvelopeError, openSecret, type DekUnwrapper, type Envelope } from '../
 
 export interface Lease {
   task: {
-    id: string; org_id: string; connector_id: string; kind: 'backfill' | 'incremental' | 'revision' | 'manual';
+    id: string; org_id: string; connector_id: string | null; kind: 'backfill' | 'incremental' | 'revision' | 'manual' | 'allocate';
     window_start: string | null; window_end: string | null; attempts: number; max_attempts: number;
   };
+  /** Null for an allocate task, which reads no provider. */
   connector: {
     family: OrgFamily | 'claude_compliance'; name: string; external_org_id: string | null;
     auth_type: 'api_key' | 'oauth_token'; capabilities: Array<{ adapter: string; status: string }>;
-  };
-  credential: { id: string; version: number; envelope: Envelope };
-  context: { compliance_newest_at: string | null };
+  } | null;
+  /** Null for an allocate task: no key is handed out. */
+  credential: { id: string; version: number; envelope: Envelope } | null;
+  context: { compliance_newest_at?: string | null };
 }
 
 export type Outcome = 'succeeded' | 'retry' | 'failed' | 'auth_failed';
@@ -98,6 +103,20 @@ export function classify(e: unknown): { outcome: Outcome; error: Record<string, 
   return { outcome: 'retry', error: { kind: 'internal', message } };
 }
 
+/**
+ * Decides what a failed allocate task means. Allocation is database work: a
+ * stale snapshot, a taken epoch, a lost connection or a busy server is worth
+ * retrying; a refused row (a broken guarantee) is not.
+ */
+export function classifyAllocation(e: unknown): { outcome: Outcome; error: Record<string, unknown> } {
+  const err = e as { code?: string; constraint_name?: string; message?: string };
+  const code = typeof err?.code === 'string' ? err.code : null;
+  const error = { kind: 'allocation', code, message: scrub(String(err?.message ?? e)).slice(0, 300) };
+  const transient = code === null || /^(08|40|53|57P)/.test(code) || code === '55P03'
+    || (code === '23505' && err.constraint_name === 'alloc_run_org_id_epoch_key');
+  return { outcome: transient ? 'retry' : 'failed', error };
+}
+
 const TRANSIENT_KINDS = new Set(['rate_limited', 'server_error', 'network', 'cursor_expired']);
 
 /** The first source run that failed for a reason worth retrying, or null. */
@@ -144,6 +163,11 @@ export async function runOnce(deps: WorkerDeps): Promise<boolean> {
   }, Math.max(30, Math.floor(leaseSeconds / 3)) * 1000);
 
   try {
+    if (task.kind === 'allocate') {
+      await runAllocateTask(deps, lease, fields, log);
+      return true;
+    }
+    if (!connector || !lease.credential || !task.connector_id) throw new Error('the lease has no connector or key');
     const value = await openSecret(lease.credential.envelope,
       { orgId: task.org_id, connectorId: task.connector_id, credentialId: lease.credential.id, provider: 'anthropic' },
       deps.unwrapper);
@@ -156,7 +180,7 @@ export async function runOnce(deps: WorkerDeps): Promise<boolean> {
     let result: Record<string, unknown>;
     let allocWindow: { start: string; end: string } | null = null;
     if (connector.family === 'claude_compliance') {
-      const newest = lease.context.compliance_newest_at;
+      const newest = lease.context.compliance_newest_at ?? null;
       result = await runComplianceSync({ ...port, newestComplianceAt: async () => newest }, { ...base, startingDate: null });
     } else {
       const w = effectiveWindow(task.window_start!, task.window_end!, today);
@@ -207,4 +231,29 @@ export async function runOnce(deps: WorkerDeps): Promise<boolean> {
     clearI(beat);
   }
   return true;
+}
+
+/**
+ * An allocate task: one allocation run over the task's window. No connector,
+ * no key, no provider call. Reports its own outcome; never throws.
+ */
+async function runAllocateTask(deps: WorkerDeps, lease: Lease, fields: Record<string, unknown>,
+                               log: NonNullable<WorkerDeps['log']>): Promise<void> {
+  const { task } = lease;
+  if (!deps.db.allocate || !task.window_start || !task.window_end) {
+    const status = await deps.db.finish(task.id, 'failed', null,
+      { kind: 'allocation', message: deps.db.allocate ? 'the task has no window' : 'this worker cannot allocate' }).catch(() => 'unreported');
+    log('error', 'allocate task failed', { ...fields, status });
+    return;
+  }
+  try {
+    const allocation = await deps.db.allocate(task.id, task.window_start, task.window_end);
+    const status = await deps.db.finish(task.id, 'succeeded',
+      { window_start: task.window_start, window_end: task.window_end, allocation }, null);
+    log('info', 'task finished', { ...fields, status });
+  } catch (e) {
+    const { outcome, error } = classifyAllocation(e);
+    const status = await deps.db.finish(task.id, outcome, null, error).catch(() => 'unreported');
+    log(outcome === 'retry' ? 'warn' : 'error', 'allocate task failed', { ...fields, outcome, status, error });
+  }
 }
