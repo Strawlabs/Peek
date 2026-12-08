@@ -1,7 +1,8 @@
-// Erasure ports over supabase-js (service role). The storage ledger is a
+// Erasure and offboarding ports over supabase-js (service role). The storage ledger is a
 // development stand-in: a private bucket inside the same project is NOT
 // outside the database backup domain and has no retention lock.
 import type { Completion, ErasureDb, Ledger, Tombstone } from './erasure.ts';
+import type { TenantDb, TenantFiles, TenantLedger } from './offboarding.ts';
 
 interface SupabaseLike {
   rpc(fn: string, args: Record<string, unknown>): PromiseLike<{ data: unknown; error: { code?: string; message: string } | null }>;
@@ -56,6 +57,85 @@ export function supabaseErasureDb(client: SupabaseLike): ErasureDb {
       });
       if (error) throw new Error(error.message);
       return data as { counts: Record<string, number>; completed_at: string };
+    },
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Offboarding ports (W5.4)
+// ---------------------------------------------------------------------------
+interface StorageAdmin {
+  storage: {
+    listBuckets(): PromiseLike<{ data: Array<{ id: string }> | null; error: { message: string } | null }>;
+    from(bucket: string): {
+      upload(path: string, body: Uint8Array, opts: { contentType: string; upsert: boolean }): PromiseLike<{ error: { message: string } | null }>;
+      list(prefix: string, opts?: { limit?: number; offset?: number }): PromiseLike<{ data: Array<{ name: string; id: string | null }> | null; error: { message: string } | null }>;
+      remove(paths: string[]): PromiseLike<{ data: unknown; error: { message: string } | null }>;
+    };
+  };
+}
+
+/** Every file under `${org}/` in a bucket, folders included (a folder lists with id null). */
+async function listAll(client: StorageAdmin, bucket: string, prefix: string): Promise<string[]> {
+  const out: string[] = [];
+  for (let offset = 0; ; offset += 1000) {
+    const { data, error } = await client.storage.from(bucket).list(prefix, { limit: 1000, offset });
+    if (error) throw new Error(`list ${bucket}/${prefix} failed: ${error.message}`);
+    for (const item of data ?? []) {
+      const path = `${prefix}/${item.name}`;
+      if (item.id === null) out.push(...await listAll(client, bucket, path));
+      else out.push(path);
+    }
+    if (!data || data.length < 1000) return out;
+  }
+}
+
+export function storageTenantFiles(client: StorageAdmin, ledgerBucket: string): TenantFiles {
+  return {
+    async deleteOrgFiles(orgId) {
+      const prefix = safe(orgId);
+      const { data: buckets, error } = await client.storage.listBuckets();
+      if (error) throw new Error(`list buckets failed: ${error.message}`);
+      const out: Record<string, number> = {};
+      for (const b of (buckets ?? []).filter((x) => x.id !== ledgerBucket)) {
+        const paths = await listAll(client, b.id, prefix);
+        for (let i = 0; i < paths.length; i += 100) {
+          const { error: e } = await client.storage.from(b.id).remove(paths.slice(i, i + 100));
+          if (e) throw new Error(`delete in ${b.id} failed: ${e.message}`);
+        }
+        if (paths.length) out[b.id] = paths.length;
+      }
+      return out;
+    },
+  };
+}
+
+export function storageTenantLedger(client: StorageAdmin, bucket: string): TenantLedger {
+  const put = async (path: string, value: unknown) => {
+    const { error } = await client.storage.from(bucket).upload(path, new TextEncoder().encode(JSON.stringify(value)),
+      { contentType: 'application/json', upsert: false });
+    if (error) throw new Error(`ledger write failed: ${error.message}`);
+  };
+  return {
+    putTenantTombstone: async (t) => put(`_tenants/${safe(t.org_id)}.${safe(t.tombstone_id)}.tombstone.json`, t),
+    putTenantCompletion: async (c) => put(`_tenants/${safe(c.org_id)}.${safe(c.tombstone_id)}.completed.json`, c),
+    async removePersonTombstones(orgId) {
+      const paths = await listAll(client, bucket, safe(orgId));
+      if (paths.length) {
+        const { error } = await client.storage.from(bucket).remove(paths);
+        if (error) throw new Error(`ledger cleanup failed: ${error.message}`);
+      }
+      return paths.filter((p) => p.endsWith('.tombstone.json')).length;
+    },
+  };
+}
+
+export function supabaseTenantDb(client: SupabaseLike): TenantDb {
+  return {
+    async offboard(orgId, tombstoneId, requestedAt, storage) {
+      const { data, error } = await client.rpc('tenant_offboard', { p_org_id: orgId, p_tombstone_id: tombstoneId, p_requested_at: requestedAt, p_storage: storage });
+      if (error) throw new Error(error.message);
+      return data as { counts: Record<string, number>; completed_at: string; accounts_to_delete: string[] };
     },
   };
 }
