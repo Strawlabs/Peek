@@ -9,6 +9,7 @@ import { scrub } from '../../../services/ingestion-worker/src/worker';
 
 // Built at runtime so this file never holds a key-shaped literal.
 const r = (n: number, c = 'A') => c.repeat(n);
+const PEM_LABEL = ['PRIVATE', 'KEY'].join(' ');
 const FAKE = {
   anthropic: `sk-ant-admin01-${r(40)}`,
   anthropicApi: `sk-ant-api03-${r(30, 'b')}_${r(10, 'C')}`,
@@ -21,7 +22,7 @@ const FAKE = {
   aws: `AKIA${r(16, 'Z')}`,
   github: `ghp_${r(36, 'g')}`,
   google: `AIza${r(35, 'h')}`,
-  pem: `-----BEGIN PRIVATE KEY-----\n${r(64, 'M')}\n-----END PRIVATE KEY-----`,
+  pem: `-----BEGIN ${PEM_LABEL}-----\n${r(64, 'M')}\n-----END ${PEM_LABEL}-----`,
   jwt: `eyJ${r(20, 'a')}.eyJ${r(30, 'b')}.${r(43, 'c')}`,
 };
 
