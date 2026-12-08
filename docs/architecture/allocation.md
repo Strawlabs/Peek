@@ -82,6 +82,18 @@ On the same data the engine gives the same split as `run_assignment_v0`, to the 
 - It retries up to three times on a stale snapshot (40001) or a taken epoch (23505 on `alloc_run_org_id_epoch_key`).
 - Allocation is derived data, so its failure never fails the sync. The task records `allocation_error` (code and scrubbed message) instead of the `allocation` summary, and the next successful sync over those days allocates them again.
 
+### Re-allocation after a binding change
+
+Migration `20270116000000_allocation_tasks.sql`. Before it, a binding changed nothing until a later sync happened to cover its days, so a key bound from Nov 8 still read as "no owner" in the November report.
+
+- **What queues it.** An AFTER trigger on `principal_binding` fires when a binding is live (active or suspect) before or after the change: attested, ended, revoked, or marked suspect by the binding checks. It calls `ingest_allocate_request(org, from, to, reason)` with the union of the old and new ranges.
+- **The window.** It ends today (UTC); an unbounded shared range also runs to today. It starts at most 399 days back, the 400-day limit of `alloc_run_begin`.
+- **Only when there is something to allocate.** Nothing is queued when the org has no usage cost in the window.
+- **One waiting task per org.** A request widens the waiting task's window to the union and adds its reason (`binding:insert`, `binding:update`), so a burst of changes costs one run. A new task waits 20 s before it can be leased.
+- **The worker** runs the allocation alone, over the task's window: no connector, no key, no provider call. Database errors that are worth retrying (stale snapshot, taken epoch, lost connection) are retried with the queue's backoff; a refused row fails the task and raises an org-level alert.
+- **A failure never undoes the binding.** If queuing fails, the trigger logs a warning; the next sync over those days allocates them again, as before.
+- **The app.** While an allocate task touches the period, the FinOps report says so instead of "no owner". It polls, and rebuilds itself when the task finishes. Key ownership says the affected days are re-allocated in the background.
+
 **Who may call what.** `peek_ingest_worker` may execute begin, coverage, eligibility, rows and commit, and nothing else. It still has no table privileges.
 - Inside those functions, `alloc_caller_ok(org)` holds the worker to the org of the task it holds a live lease on, in this transaction.
 - No API role (`anon`, `authenticated`, `service_role`) may call them.
@@ -109,8 +121,7 @@ On the same data the engine gives the same split as `run_assignment_v0`, to the 
 
 - Priced weights at runtime, and the `cell_factor` rows that go with them (Phase 2 telemetry).
 - The pilot report reading seat splits from `allocation` instead of `cost_assignment` (W4.4/4.5).
-- Uploading an invoice doesn't start an allocation run; its seat charges are allocated by the next successful sync.
-- Binding checks (B2) run when a successful task is finished, which is after that window's allocation. A binding they mark suspect affects the next run, not the one that just committed.
+- Uploading an invoice doesn't start an allocation run; its seat charges are allocated by the next successful sync. `ingest_allocate_request` is the hook for that change.
 - Reports pinning an epoch (W4.5), and the ClickHouse replica of `cell_factor` (Phase 2).
 
 ## Tests
@@ -159,3 +170,10 @@ On the same data the engine gives the same split as `run_assignment_v0`, to the 
   - the seat rules, and the same properties for seat charges over 3,000 random charges.
 - `src/test/allocation/run.test.ts`: the driver's call order, rows (cells and seat charges) and batching, and the adapter's transaction and retry rule.
 - `src/test/credentials/worker.test.ts`: allocation after a successful sync; a failed allocation recorded without failing the sync; no allocation for retried or compliance syncs.
+  Allocate tasks run the allocation alone (no key, no provider call, no ingest write), with database errors classified as retry or fail. The same is covered in Deno (`services/ingestion-worker/worker_test.ts`).
+- `supabase/tests/database/allocation_tasks.test.sql` (24), with the worker login over dblink, covers:
+  - the task's shape, and that only triggers can queue one;
+  - which binding changes queue days, and the window: to today, widened rather than duplicated, nothing for a proposed binding or an org without cost;
+  - leasing with no connector, no envelope and no key-use audit, one per org at a time;
+  - finishing: reasons kept, `auth_failed` refused, a failure alerting the org without touching the connector.
+- `src/test/finopsReport.test.ts`: the headline while a re-allocation is pending, and which pending tasks touch a period.

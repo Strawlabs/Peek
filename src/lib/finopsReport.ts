@@ -121,11 +121,30 @@ export function periodLabel(from: string, to: string): string {
 const n = (v: Money | null | undefined) => Number(v ?? 0);
 const plural = (k: number, one: string, many = `${one}s`) => `${k} ${k === 1 ? one : many}`;
 
+/** A re-allocation the worker has not finished: an `allocate` task, queued or running. */
+export interface Reallocation { window_start: string; window_end: string; status: 'queued' | 'leased' }
+
+/**
+ * The pending re-allocation that touches a period, if any. A binding change
+ * queues one (migration 20270116000000); until it runs, the report's
+ * attribution is from the previous allocation run.
+ */
+export function pendingReallocation(tasks: Reallocation[], from: string, to: string): Reallocation | null {
+  const hits = tasks.filter((t) => (t.status === 'queued' || t.status === 'leased') && t.window_start <= to && t.window_end >= from);
+  if (hits.length === 0) return null;
+  return {
+    window_start: hits.map((t) => t.window_start).sort()[0],
+    window_end: hits.map((t) => t.window_end).sort().at(-1)!,
+    status: hits.some((t) => t.status === 'leased') ? 'leased' : 'queued',
+  };
+}
+
 /**
  * The headline (v3.2.1 §4.2): explained spend is the union over dimensions,
- * never their sum.
+ * never their sum. While a re-allocation is pending it does not say the
+ * spend has no owner: a binding may now cover it.
  */
-export function headline(r: FinopsReport): string {
+export function headline(r: FinopsReport, reallocating = false): string {
   const c = r.currency;
   const usage = n(r.summary.reported_usage);
   const when = periodLabel(r.period.from, r.period.to);
@@ -136,6 +155,7 @@ export function headline(r: FinopsReport): string {
   const keys = r.summary.unexplained_keys;
   const ws = r.summary.unexplained_workspaces;
   const where = [keys ? plural(keys, 'key') : null, ws ? plural(ws, 'workspace') : null].filter(Boolean).join(' and ');
+  if (reallocating) return `${first} ${formatMoney(un, c, 2)} (${formatPct(un / usage, 0)}) is not attributed yet: Peek is re-allocating after a binding change.`;
   return `${first} ${formatMoney(un, c, 2)} (${formatPct(un / usage, 0)}) is not attributed${where ? `: it is on ${where} with no owner for those days` : ''}.`;
 }
 
