@@ -2,7 +2,8 @@
 // development stand-in: a private bucket inside the same project is NOT
 // outside the database backup domain and has no retention lock.
 import type { Completion, ErasureDb, Ledger, Tombstone } from './erasure.ts';
-import type { TenantDb, TenantFiles, TenantLedger } from './offboarding.ts';
+import type { TenantDb, TenantFiles, TenantLedger, TenantTombstone } from './offboarding.ts';
+import type { LedgerIndex } from './restoreGate.ts';
 
 interface SupabaseLike {
   rpc(fn: string, args: Record<string, unknown>): PromiseLike<{ data: unknown; error: { code?: string; message: string } | null }>;
@@ -136,6 +137,44 @@ export function supabaseTenantDb(client: SupabaseLike): TenantDb {
       const { data, error } = await client.rpc('tenant_offboard', { p_org_id: orgId, p_tombstone_id: tombstoneId, p_requested_at: requestedAt, p_storage: storage });
       if (error) throw new Error(error.message);
       return data as { counts: Record<string, number>; completed_at: string; accounts_to_delete: string[] };
+    },
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Restore gate port (W5.3): what the ledger holds
+// ---------------------------------------------------------------------------
+interface StorageReader {
+  storage: {
+    from(bucket: string): {
+      list(prefix: string, opts?: { limit?: number; offset?: number }): PromiseLike<{ data: Array<{ name: string; id: string | null }> | null; error: { message: string } | null }>;
+      download(path: string): PromiseLike<{ data: Blob | null; error: { message: string } | null }>;
+    };
+  };
+}
+
+export function storageLedgerIndex(client: StorageReader, bucket: string): LedgerIndex {
+  const list = async (prefix: string) => {
+    const out: Array<{ name: string; id: string | null }> = [];
+    for (let offset = 0; ; offset += 1000) {
+      const { data, error } = await client.storage.from(bucket).list(prefix, { limit: 1000, offset });
+      if (error) throw new Error(`ledger list failed: ${error.message}`);
+      out.push(...(data ?? []));
+      if (!data || data.length < 1000) return out;
+    }
+  };
+  return {
+    async tenantTombstones() {
+      const out: TenantTombstone[] = [];
+      for (const f of (await list('_tenants')).filter((x) => x.name.endsWith('.tombstone.json'))) {
+        const { data, error } = await client.storage.from(bucket).download(`_tenants/${f.name}`);
+        if (error || !data) throw new Error('ledger read failed');
+        out.push(JSON.parse(await data.text()) as TenantTombstone);
+      }
+      return out;
+    },
+    async orgsWithPersonTombstones() {
+      return (await list('')).filter((x) => x.id === null && x.name !== '_tenants').map((x) => x.name).sort();
     },
   };
 }

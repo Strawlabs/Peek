@@ -53,5 +53,5 @@ Tests: `supabase/tests/database/tenant_offboarding.test.sql` (12), `src/test/off
 ## Gaps and blockers
 - **Ledger:** production needs write-once object storage outside the database backups. This depends on the cloud region (W5.1). The local bucket does not meet the requirement.
 - **Keys:** v3.1 crypto-shreds a per-tenant data key for stored files, and v3.2.1 destroys `k_tomb[org]`. Neither is a separate KMS key yet, because both need KMS (W5.1). Credentials *are* shredded, because their wrapped keys are deleted.
-- **Backups** hold the organization until they expire. A restore must replay the ledger, including tenant tombstones, before it serves traffic (W5.3).
+- **Backups** hold the organization until they expire. A restore must replay the ledger, including tenant tombstones, before it serves traffic. The restore gate (`scripts/restore-gate.ts`, `docs/runbooks/restore-drill.md`) does this, and `tenant_offboard` accepts a replay of the original tombstone (20270113000000_restore_parity.sql).
 - **No UI.** See `docs/runbooks/tenant-offboarding.md`.

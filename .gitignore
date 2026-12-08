@@ -75,3 +75,6 @@ services/ingestion-worker/.evidence/
 
 # GCP provisioning outputs (public key, not secret, but environment-specific)
 deploy/gcp/out/
+
+# restore gate output
+restore-gate-report.json
