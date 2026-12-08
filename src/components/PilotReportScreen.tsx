@@ -84,7 +84,7 @@ export const PilotReportScreen: React.FC<{ setScreen: (screen: string) => void }
     if (orgId) {
       void supabase.from('report_snapshot')
         .select('id, period_start, period_end, run_id, created_at, report')
-        .eq('org_id', orgId).order('created_at', { ascending: false }).limit(20)
+        .eq('org_id', orgId).eq('kind', 'pilot').order('created_at', { ascending: false }).limit(20)
         .then(({ data, error }) => {
           if (!live) return;
           setLoaded(true);

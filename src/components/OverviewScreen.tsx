@@ -61,7 +61,7 @@ export const OverviewScreen: React.FC<OverviewScreenProps> = ({ setScreen }) => 
     if (orgId) {
       void supabase.from('report_snapshot')
         .select('id, period_start, period_end, report')
-        .eq('org_id', orgId).order('created_at', { ascending: false }).limit(1)
+        .eq('org_id', orgId).eq('kind', 'pilot').order('created_at', { ascending: false }).limit(1)
         .then(({ data }) => {
           if (live) setLatest({ orgId, snapshot: ((data ?? [])[0] as LatestSnapshot | undefined) ?? null });
         });

@@ -44,7 +44,7 @@ const TIMEZONES = [
 ];
 
 export const ReportsScreen: React.FC = () => {
-  const { requests, budgets, policies, channels, sendTestNotification } = useAppState();
+  const { requests, budgets, policies, channels, sendTestNotification, currentOrganization } = useAppState();
 
   const totalCost = requests.reduce((sum, r) => sum + r.cost, 0);
   const violations = requests.filter((r) => r.status.includes('Flagged') || r.status.includes('Blocked')).length;
@@ -703,39 +703,19 @@ export const ReportsScreen: React.FC = () => {
     showToast(`Sending ${schedule.format} report to ${schedule.recipient}...`, 'info');
 
     if (schedule.recipientType === 'email') {
-      // ── Real email via send-report-email Edge Function ──────────────────
-      const totalCost    = requests.reduce((s, r) => s + r.cost, 0);
-      const avgLatency   = requests.reduce((s, r) => s + r.latency, 0) / Math.max(requests.length, 1);
-      const vCount       = requests.filter(r => r.status.includes('Flagged') || r.status.includes('Blocked')).length;
-      const activePolCnt = policies.filter(p => p.active).length;
-
+      // ── Link-only email via send-report-email (W5.5): the server builds the
+      // email from the organization and a fixed title; no figures are sent.
       const { data, error } = await supabase.functions.invoke('send-report-email', {
-        body: {
-          to:            schedule.recipient,
-          reportTitle:   schedule.reportTitle,
-          reportId:      schedule.reportId,
-          format:        schedule.format,
-          frequency:     schedule.frequency,
-          timezone:      schedule.timezone || 'UTC',
-          scheduledTime: schedule.time,
-          metrics: {
-            totalCost,
-            totalRequests: requests.length,
-            violations:    vCount,
-            activePolicies: activePolCnt,
-            avgLatency,
-          },
-          siteUrl: window.location.origin,
-        },
+        body: { org_id: currentOrganization.id, report_id: schedule.reportId, to: schedule.recipient },
       });
 
       if (error || data?.error) {
-        let msg = data?.error || error?.message || 'Failed to send email';
+        let msg = data?.error || data?.reason || error?.message || 'Failed to send email';
         // Try to parse richer error body from Supabase FunctionsHttpError
         if (error && 'context' in error && (error as { context?: Response }).context) {
           try {
             const errBody = await (error as { context: Response }).context.json();
-            msg = errBody.error || errBody.details || msg;
+            msg = errBody.error || errBody.reason || msg;
           } catch {
             /* ignore parse error */
           }

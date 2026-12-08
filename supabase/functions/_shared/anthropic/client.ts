@@ -10,6 +10,7 @@
 // Runs unchanged in Deno (edge functions) and Node (Vitest): it only uses fetch.
 // The credential is held in memory for the life of the client and is never
 // logged, returned or included in an error.
+import { redactSecrets } from '../redact.ts';
 
 export const ANTHROPIC_API_BASE = 'https://api.anthropic.com';
 export const ANTHROPIC_VERSION = '2026-10-21';
@@ -91,8 +92,9 @@ export function buildQuery(query: Query): string {
 }
 
 /** Never let a key-shaped string reach an error message or log line. */
+/** Masks credentials in error text (the shared W5.5 redactor). */
 export function redact(text: string): string {
-  return text.replace(/sk-ant-[A-Za-z0-9_-]+/g, 'sk-ant-[redacted]').replace(/Bearer\s+\S+/gi, 'Bearer [redacted]');
+  return redactSecrets(text);
 }
 
 function classify(status: number, message: string, path: string): ErrorKind {
@@ -105,6 +107,26 @@ function classify(status: number, message: string, path: string): ErrorKind {
     return /hipaa/i.test(message) && path.includes('/analytics/') ? 'hipaa_unsupported' : 'bad_request';
   }
   return status >= 500 ? 'server_error' : 'bad_request';
+}
+
+// Hosts a local stack reaches over plain http (the Anthropic mock behind the
+// Supabase gateway). Anywhere else the key only travels over https.
+const LOCAL_HTTP_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]', 'kong', 'host.docker.internal']);
+
+/** The API base, refused unless https (or http to a local development host): the credential is sent to it. */
+export function checkedBaseUrl(raw: string): string {
+  let u: URL;
+  try {
+    u = new URL(raw);
+  } catch {
+    throw new Error('ANTHROPIC_API_BASE is not a URL');
+  }
+  const local = LOCAL_HTTP_HOSTS.has(u.hostname) || u.hostname.endsWith('.localhost');
+  if (u.protocol !== 'https:' && !(u.protocol === 'http:' && local)) {
+    throw new Error('ANTHROPIC_API_BASE must be https (http only for a local development host)');
+  }
+  if (u.username || u.password || u.search || u.hash) throw new Error('ANTHROPIC_API_BASE must be a plain base URL');
+  return raw.replace(/\/+$/, '');
 }
 
 export class AnthropicAdminClient {
@@ -124,7 +146,7 @@ export class AnthropicAdminClient {
       throw new AnthropicApiError(401, 'unauthorized', 'A credential is required', '');
     }
     this.credential = opts.credential;
-    this.baseUrl = (opts.baseUrl ?? ANTHROPIC_API_BASE).replace(/\/+$/, '');
+    this.baseUrl = checkedBaseUrl(opts.baseUrl ?? ANTHROPIC_API_BASE);
     this.fetchImpl = opts.fetchImpl ?? fetch;
     this.sleep = opts.sleep ?? ((ms) => new Promise((r) => setTimeout(r, ms)));
     this.maxRetries = opts.maxRetries ?? 4;

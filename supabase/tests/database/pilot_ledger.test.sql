@@ -5,7 +5,7 @@
 BEGIN;
 CREATE EXTENSION IF NOT EXISTS pgtap WITH SCHEMA extensions;
 
-SELECT plan(96);
+SELECT plan(97);
 
 -- ---------------------------------------------------------------------------
 -- Fixtures (as postgres)
@@ -371,6 +371,19 @@ RESET ROLE;
 
 SELECT is((SELECT count(*) FROM pg_policies WHERE schemaname = 'public' AND tablename = 'requests' AND cmd = 'DELETE'), 0::bigint,
           'the demo-reset delete policy on requests is gone');
+
+-- A FinOps snapshot of the same period (newer) is not a pilot report's predecessor.
+INSERT INTO public.report_snapshot (org_id, period_start, period_end, kind, calc_version, report, content_hash, currency, persons_total, created_at)
+VALUES ('org_a', '2026-10-01', '2026-10-31', 'finops', 'finops-test', '{}', encode(extensions.digest('{}', 'sha256'), 'hex'), 'USD', 0,
+        now() + interval '1 hour');
+SET LOCAL ROLE authenticated;
+SELECT test_helpers.login('aaaaaaaa-0000-0000-0000-000000000001');
+CREATE TEMP TABLE rep_again AS
+  SELECT public.build_pilot_report('org_a', '2026-10-01', '2026-10-31', (SELECT id FROM run), 'tickets resolved', 400, NULL) AS id;
+RESET ROLE;
+SELECT is((SELECT p.kind FROM public.report_snapshot s JOIN public.report_snapshot p ON p.id = s.supersedes_id
+           WHERE s.id = (SELECT id FROM rep_again)), 'pilot',
+          'a rebuilt pilot report supersedes a pilot report, never a FinOps snapshot');
 
 SELECT * FROM finish();
 ROLLBACK;
