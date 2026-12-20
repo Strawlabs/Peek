@@ -4,8 +4,8 @@ import { useAppState } from '../context/StateContext';
 import { supabase } from '../lib/supabase';
 import { formatDate, formatMoney, formatPct } from '../lib/format';
 import {
-  DIMENSIONS, defaultPeriod, headline, monthOptions, monthPeriod, periodLabel, rowLabel, snapshotIdFromSearch, snapshotIntegrity,
-  snapshotLink, snapshotReport, stepText, type Dimension, type FinopsReport, type SnapshotListItem, type SnapshotView, type Step,
+  DIMENSIONS, defaultPeriod, headline, monthOptions, monthPeriod, pendingReallocation, periodLabel, rowLabel, snapshotIdFromSearch, snapshotIntegrity,
+  snapshotLink, snapshotReport, stepText, type Dimension, type Reallocation, type FinopsReport, type SnapshotListItem, type SnapshotView, type Step,
 } from '../lib/finopsReport';
 import { BarList, EmptyState, InlineAlert, LoadingRows, Meter, Metric, PageHeader, Panel, Sparkline, StatusBadge, type Tone } from './ui';
 import { btn, fieldLabel, input, table } from './ui/styles';
@@ -46,19 +46,42 @@ export const FinopsReportScreen: React.FC<{ setScreen: (s: string) => void }> = 
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
 
+  // A binding change queues a re-allocation (an `allocate` task). While one
+  // touches this period the figures are from the previous run: say so, poll,
+  // and rebuild the report once it has finished.
+  const [realloc, setRealloc] = useState<Reallocation | null>(null);
+  const [rebuild, setRebuild] = useState(0);
+
   useEffect(() => {
     let live = true;
     if (!orgId || !period.from || !period.to || period.to < period.from) return;
     void (async () => {
       setLoading(true);
-      const { data, error: e } = await supabase.rpc('finops_report', { p_org_id: orgId, p_from: period.from, p_to: period.to });
+      const [{ data, error: e }, tasks] = await Promise.all([
+        supabase.rpc('finops_report', { p_org_id: orgId, p_from: period.from, p_to: period.to }),
+        supabase.from('ingest_task').select('window_start, window_end, status')
+          .eq('org_id', orgId).eq('kind', 'allocate').in('status', ['queued', 'leased']),
+      ]);
       if (!live) return;
       setLoading(false);
       setError(e ? e.message : null);
       setReport(e ? null : (data as FinopsReport));
+      setRealloc(pendingReallocation((tasks.data ?? []) as Reallocation[], period.from, period.to));
     })();
     return () => { live = false; };
-  }, [orgId, period.from, period.to]);
+  }, [orgId, period.from, period.to, rebuild]);
+
+  useEffect(() => {
+    if (!realloc || !orgId) return;
+    const h = setInterval(() => {
+      void supabase.from('ingest_task').select('window_start, window_end, status')
+        .eq('org_id', orgId).eq('kind', 'allocate').in('status', ['queued', 'leased'])
+        .then(({ data, error: e }) => {
+          if (!e && !pendingReallocation((data ?? []) as Reallocation[], period.from, period.to)) setRebuild((x) => x + 1);
+        });
+    }, 10_000);
+    return () => clearInterval(h);
+  }, [realloc, orgId, period.from, period.to]);
 
   useEffect(() => {
     let live = true;
@@ -157,11 +180,17 @@ export const FinopsReportScreen: React.FC<{ setScreen: (s: string) => void }> = 
       {r && (
         <div className={`space-y-6 ${!viewing && loading ? 'opacity-60' : ''}`} aria-busy={!viewing && loading}>
           <section aria-label="Headline" className="rounded-xl border border-outline-variant bg-surface-container-low p-5">
-            <p className="text-title-md text-on-surface">{headline(r)}</p>
+            <p className="text-title-md text-on-surface">{headline(r, !viewing && !!realloc)}</p>
             <p className="mt-2 text-label-sm text-on-surface-variant">
               {periodLabel(r.period.from, r.period.to)} · {r.currency} · built {formatDate(r.generated_at, true)}
               {r.alloc_epoch ? ` · allocation epoch ${r.alloc_epoch}` : ' · no allocation run yet'}
             </p>
+            {!viewing && realloc && (
+              <p className="mt-3 text-body-sm text-on-surface" role="status">
+                {realloc.status === 'leased' ? 'Re-allocating' : 'Re-allocation queued for'} {formatDate(realloc.window_start)} – {formatDate(realloc.window_end)} after
+                a binding change. Explained spend updates here when it finishes, usually within a few minutes; save a snapshot after that to keep the new figures.
+              </p>
+            )}
           </section>
 
           <Summary r={r} setScreen={setScreen} />
@@ -181,7 +210,7 @@ export const FinopsReportScreen: React.FC<{ setScreen: (s: string) => void }> = 
           </Panel>
 
           <div className="grid grid-cols-1 gap-6 xl:grid-cols-2">
-            <Coverage r={r} setScreen={setScreen} />
+            <Coverage r={r} setScreen={setScreen} reallocating={!viewing && !!realloc} />
             <TokenMix r={r} />
           </div>
           <Models r={r} />
@@ -520,7 +549,7 @@ const Breakdown: React.FC<{ r: FinopsReport; dim: Dimension }> = ({ r, dim }) =>
   );
 };
 
-const Coverage: React.FC<{ r: FinopsReport; setScreen: (s: string) => void }> = ({ r, setScreen }) => {
+const Coverage: React.FC<{ r: FinopsReport; setScreen: (s: string) => void; reallocating: boolean }> = ({ r, setScreen, reallocating }) => {
   const c = r.currency;
   const cov = r.coverage;
   const line = (label: string, v: { attributed: unknown; share: unknown }, tone: Tone) => (
@@ -549,7 +578,7 @@ const Coverage: React.FC<{ r: FinopsReport; setScreen: (s: string) => void }> = 
                 {items.map((x) => (
                   <tr key={`${x.kind}:${'principal_id' in x ? x.principal_id : x.scope_id}`} className={table.row}>
                     <td className={table.td}><span className="text-label-sm text-on-surface-variant">{x.kind}</span> <span className="text-on-surface">{x.label}</span>
-                      {x.bound_from && <span className="block text-label-sm text-on-surface-variant">Bound from {formatDate(x.bound_from)}: earlier days stay unattributed</span>}</td>
+                      {x.bound_from && <span className="block text-label-sm text-on-surface-variant">Bound from {formatDate(x.bound_from)}: {reallocating ? 'being re-allocated' : 'earlier days stay unattributed'}</span>}</td>
                     <td className={`${table.td} num text-right`}>{formatMoney(x.amount, c, 2)}</td>
                     <td className={`${table.td} num text-right text-on-surface-variant`}>{formatPct(x.share, 0)}</td>
                   </tr>

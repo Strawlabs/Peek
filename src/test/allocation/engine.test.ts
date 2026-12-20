@@ -20,6 +20,19 @@ describe('allocateCell: the spec examples', () => {
     expect(r.rows.every((x) => x.denominatorKind === 'W')).toBe(true);
   });
 
+  it('v3 cell A (pricing-aware, epoch 41): 243 over E_pl 270 gives 116.10 / 80.33 / U 46.57, conserving the cell', () => {
+    // Weights are the list-priced token mixes of validate_examples.py: Support 129, Coding 89.25 of E_pl 270.
+    const r = allocateCell({ cu: '243.00', ePl: '270', weights: [{ targetId: 'Support', weight: '129' }, { targetId: 'Coding', weight: '89.25' }] });
+    expect(byTarget(r.rows)).toEqual({ Coding: '80.33', Support: '116.10', U: '46.57' });
+    expect(r.factor).toBe('0.900000000000');
+    expect(r.rows.reduce((t, x) => t + units(x.amount, 2), 0n)).toBe(24300n);
+  });
+
+  it('v3 cell D: 8.00 over weights that cover E_pl exactly gives 5.00 / 3.00 and no Unattributed', () => {
+    const r = allocateCell({ cu: '8.00', ePl: '8.48', weights: [{ targetId: 'P', weight: '5.30' }, { targetId: 'Q', weight: '3.18' }] });
+    expect(byTarget(r.rows)).toEqual({ P: '5.00', Q: '3.00' });
+  });
+
   it('v3.2 C3 cell A at epoch 57: 237.60 over E_pl 270 gives 113.52 / 78.54 / U 45.54', () => {
     const r = allocateCell({ cu: '237.60', ePl: '270', weights: [{ targetId: 'Support', weight: '129' }, { targetId: 'Coding', weight: '89.25' }] });
     expect(byTarget(r.rows)).toEqual({ Coding: '78.54', Support: '113.52', U: '45.54' });
