@@ -192,7 +192,8 @@ export const AnthropicConnectScreen: React.FC<{ setScreen: (screen: string) => v
           .eq('org_id', orgId).order('created_at', { ascending: false }).limit(12),
         supabase.from('ingest_task')
           .select('id, connector_id, kind, status, window_start, window_end, attempts, max_attempts, run_after, finished_at, created_at, last_error')
-          .eq('org_id', orgId).order('created_at', { ascending: false }).limit(100),
+          // Connector tasks only: org-level re-allocation tasks have no connector.
+          .eq('org_id', orgId).neq('kind', 'allocate').order('created_at', { ascending: false }).limit(100),
         supabase.from('ingest_task')
           .select('id, connector_id, kind, status, window_start, window_end, attempts, max_attempts, run_after, finished_at, created_at, last_error')
           .eq('org_id', orgId).eq('kind', 'backfill').limit(1000),

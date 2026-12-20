@@ -99,6 +99,12 @@ A unique index allows only one open task per connector, kind and window, so plan
 
 Order: manual sync, then incremental, then month close, then history.
 
+**Allocate tasks** (migration `20270116000000_allocation_tasks.sql`). A change to a live binding (attested, ended, revoked, or marked suspect by the binding checks) queues an org-level `allocate` task for the days the binding covers, up to today. See [allocation.md](allocation.md#re-allocation-after-a-binding-change).
+- It has no connector: `connector_id` is NULL exactly for this kind.
+- It is leased without a credential: no envelope is returned and no `credential.used` event is written. At most one runs per org.
+- Finishing it touches no connector: no failure count, no pause, and `auth_failed` is refused. A run that gives up raises an org-level `task_dead` alert.
+- Binding checks still follow syncs only, not allocate tasks.
+
 **Outcomes** (`worker_finish`):
 
 | Outcome | When | Effect |

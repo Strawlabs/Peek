@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { defaultPeriod, headline, monthOptions, periodLabel, stepText, type FinopsReport } from '../lib/finopsReport';
+import { defaultPeriod, headline, monthOptions, pendingReallocation, periodLabel, stepText, type FinopsReport } from '../lib/finopsReport';
 
 const base = (over: Partial<FinopsReport['summary']> = {}): FinopsReport => ({
   version: 'finops-v1', currency: 'USD', generated_at: '', alloc_epoch: 1,
@@ -68,5 +68,22 @@ describe('next steps', () => {
       .toBe('Split traffic on `K2` ($150.00, 2 applications): one key per application or agent');
     expect(stepText({ rule: 'claude_code_telemetry', amount: 1600 }, base()).detail).toBe('$1,600.00 of Claude Code usage this period.');
     expect(stepText({ rule: 'agent_keys', amount: null }, base()).detail).toBe('Peek attributes them as soon as Agent FinOps is enabled.');
+  });
+});
+
+describe('pending re-allocation', () => {
+  it('does not say "no owner" while a binding change is being re-allocated', () => {
+    expect(headline(base(), true)).toBe('Peek can explain $8,100.00 (81%) of your $10,000.00 November 2026 AI spend. $1,900.00 (19%) is not attributed yet: Peek is re-allocating after a binding change.');
+    expect(headline(base({ explained: 10000, explained_share: 1, unexplained: 0, unexplained_keys: 0 }), true)).toBe('Peek can explain $10,000.00 (100%) of your $10,000.00 November 2026 AI spend.');
+  });
+
+  it('finds the queued or running allocate tasks that touch the period', () => {
+    const t = (window_start: string, window_end: string, status: 'queued' | 'leased') => ({ window_start, window_end, status });
+    expect(pendingReallocation([], '2026-11-01', '2026-11-30')).toBeNull();
+    expect(pendingReallocation([t('2026-12-01', '2026-12-07', 'queued')], '2026-11-01', '2026-11-30')).toBeNull();
+    expect(pendingReallocation([t('2026-11-08', '2026-12-07', 'queued')], '2026-11-01', '2026-11-30'))
+      .toEqual(t('2026-11-08', '2026-12-07', 'queued'));
+    expect(pendingReallocation([t('2026-11-08', '2026-11-20', 'leased'), t('2026-10-25', '2026-11-01', 'queued')], '2026-11-01', '2026-11-30'))
+      .toEqual(t('2026-10-25', '2026-11-20', 'leased'));
   });
 });
