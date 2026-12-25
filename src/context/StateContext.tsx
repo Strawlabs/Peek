@@ -274,7 +274,6 @@ interface StateContextType {
   applyRecommendation: (id: string) => Promise<void>;
   dismissRecommendation: (id: string) => Promise<void>;
   toggleProvider: (id: string, apiKey?: string) => Promise<void>;
-  inviteUser: (name: string, email: string, role: string) => Promise<void>;
   refreshUsers: () => Promise<void>;
   deleteUser: (id: string) => Promise<{ success: boolean; error?: string }>;
   updateUserRole: (id: string, role: string) => Promise<void>;
@@ -890,20 +889,6 @@ export const StateProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     }
   };
 
-  const inviteUser = async (name: string, email: string, role: string) => {
-    const newUser: User = {
-      id: 'u-' + Math.random().toString(36).substring(2, 7),
-      org_id: currentOrgId,
-      name, email, role, status: 'Pending'
-    };
-    setUsers(prev => [...prev, newUser]);
-    const { error } = await supabase.from('users').insert({ ...newUser, org_id: currentOrgId });
-    if (error) {
-      console.error('inviteUser failed:', error.message);
-      setUsers(prev => prev.filter(u => u.id !== newUser.id)); // rollback
-    }
-  };
-
   const deleteUser = async (id: string) => {
     const prev = users;
     setUsers(prev => prev.filter(u => u.id !== id));
@@ -1251,7 +1236,7 @@ export const StateProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       channels, enterpriseIntegrations, loading, error, currentUserRole, currentMemberRole,
       updateBudgetLimit, togglePolicy, addPolicy,
       applyRecommendation, dismissRecommendation, toggleProvider,
-      inviteUser, refreshUsers, deleteUser, updateUserRole, activateUser,
+      refreshUsers, deleteUser, updateUserRole, activateUser,
       generateVirtualKey, revokeVirtualKey,
       sendTestNotification, updateChannelConfig, updateEnterpriseIntegration,
       routeGatewayRequest, runRecommendationScan,
