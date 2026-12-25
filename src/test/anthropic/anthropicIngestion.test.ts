@@ -379,6 +379,31 @@ describe('probe and sync against the mock', () => {
     expect(r.warnings.join(' ')).toMatch(/Seat fees come from invoices/);
   });
 
+  it('gives usage a new key once Anthropic assigns its product, with the same money and tokens', async () => {
+    // Anthropic, 2026-12-22: a recent Enterprise row can have no product until a later refresh.
+    // The database retires the first key (ingest_replaces_window.test.sql).
+    const pull = async (now: Date) => {
+      const impl = (async (url: RequestInfo | URL, init?: RequestInit) => {
+        const r = handleMockRequest(String(url), Object.fromEntries(new Headers(init?.headers)), now);
+        return new Response(JSON.stringify(r.body), { status: r.status });
+      }) as typeof fetch;
+      return syncRange(client(`${ENTERPRISE_KEY}-lateproduct`, impl), 'claude_enterprise', '2026-11-05', '2026-11-05', now.toISOString().slice(0, 10));
+    };
+    const early = await pull(new Date('2026-11-07T12:00:00Z'));
+    const late = await pull(new Date('2026-11-20T12:00:00Z'));
+    expect(new Set(early.usage.map((u) => u.product))).toEqual(new Set([null]));
+    expect(new Set(late.usage.map((u) => u.product))).toEqual(new Set(['chat']));
+    const tokens = (r: typeof early) => r.usage.reduce((t, u) => t + (u.input_tokens ?? 0) + (u.output_tokens ?? 0), 0);
+    const money = (r: typeof early) => r.costs.reduce((t, c) => t + Number(c.amount), 0);
+    expect(tokens(early)).toBe(139_000);
+    expect(tokens(late)).toBe(139_000);
+    expect(money(early)).toBeCloseTo(2.75, 6);
+    expect(money(late)).toBeCloseTo(2.75, 6);
+    const keys = (r: typeof early) => [...r.usage, ...r.costs, ...r.attribution].map((x) => x.dedupe_key);
+    expect(keys(late).filter((k) => keys(early).includes(k))).toEqual([]);
+    expect([...early.checks, ...late.checks].every((c) => c.status === 'ok')).toBe(true);
+  });
+
   it('withholds cost, with evidence, when cost_type components do not add up to the combined cost', async () => {
     const { impl } = mockFetch();
     const r = await syncRange(client('sk-ant-admin01-demo-console.fault-mismatch', impl), 'anthropic_console', '2026-10-01', '2026-10-31', TODAY);
@@ -477,7 +502,7 @@ describe('real-organization validation report', () => {
 
 describe('dimension registry', () => {
   // The registry migration is the source of truth for which attrs keys may be written.
-  const sql = ['20261224000000_dimension_registry.sql', '20261225000000_normaliser_v3.sql']
+  const sql = ['20261224000000_dimension_registry.sql', '20261225000000_normaliser_v3.sql', '20270118000000_ingest_replaces_window.sql']
     .map((f) => readFileSync(new URL(`../../../supabase/migrations/${f}`, import.meta.url), 'utf8')).join('\n');
   const keys = (grain: string) => new Set([...sql.matchAll(new RegExp(`'${grain}', 'attrs:([a-z0-9_]+)`, 'g'))].map((m) => m[1]));
   const registered = { usage: keys('usage_fact'), attribution: keys('actor_attribution') };

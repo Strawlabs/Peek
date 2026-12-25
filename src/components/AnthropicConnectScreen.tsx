@@ -105,7 +105,7 @@ const FAMILY_LABELS: Record<string, string> = {
   anthropic_console: 'Claude Console (API)', claude_enterprise: 'Claude Enterprise', claude_compliance: 'Claude Enterprise Compliance',
 };
 const SUMMARY_KEYS = ['consumption_new', 'consumption_unchanged', 'consumption_revised', 'cost_new', 'cost_unchanged', 'cost_revised',
-  'attribution_new', 'attribution_revised', 'older_mapping_superseded', 'export_rows_superseded', 'new_unmatched_identities', 'summary_days',
+  'attribution_new', 'attribution_revised', 'no_longer_reported', 'older_mapping_superseded', 'export_rows_superseded', 'new_unmatched_identities', 'summary_days',
   'members_new', 'members_removed', 'groups_new', 'groups_removed', 'memberships_new', 'memberships_ended',
   'activities_new', 'activities_already_loaded'];
 

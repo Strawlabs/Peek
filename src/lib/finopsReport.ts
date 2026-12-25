@@ -71,6 +71,15 @@ export const DIMENSIONS: Array<[Dimension, string]> = [
 
 const PRODUCT: Record<string, string> = { messages_api: 'Messages API', message_batches_api: 'Message Batches API', claude_code: 'Claude Code' };
 /** A breakdown row's display name: provider and product ids get their product name. */
+/**
+ * The rows of a breakdown worth showing. Usage that Anthropic later moved to
+ * another product or key leaves a row with no spend and no tokens.
+ */
+export function breakdownRows(r: Pick<FinopsReport, 'breakdowns'>, dim: Dimension): Row[] {
+  return (r.breakdowns[dim] ?? []).filter((x) =>
+    Number(x.spend) !== 0 || x.tokens === undefined || x.tokens === null || Number(x.tokens) !== 0);
+}
+
 export function rowLabel(dim: Dimension, r: Row): string {
   if (dim === 'product' && r.key && PRODUCT[r.key]) return PRODUCT[r.key];
   if (dim === 'provider' && r.key) return r.key[0].toUpperCase() + r.key.slice(1);

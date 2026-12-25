@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { defaultPeriod, headline, monthOptions, pendingReallocation, periodLabel, stepText, type FinopsReport } from '../lib/finopsReport';
+import { breakdownRows, defaultPeriod, headline, monthOptions, pendingReallocation, periodLabel, stepText, type FinopsReport } from '../lib/finopsReport';
 
 const base = (over: Partial<FinopsReport['summary']> = {}): FinopsReport => ({
   version: 'finops-v1', currency: 'USD', generated_at: '', alloc_epoch: 1,
@@ -85,5 +85,16 @@ describe('pending re-allocation', () => {
       .toEqual(t('2026-11-08', '2026-12-07', 'queued'));
     expect(pendingReallocation([t('2026-11-08', '2026-11-20', 'leased'), t('2026-10-25', '2026-11-01', 'queued')], '2026-11-01', '2026-11-30'))
       .toEqual(t('2026-10-25', '2026-11-20', 'leased'));
+  });
+});
+
+describe('breakdown rows', () => {
+  it('leaves out a line with no spend and no tokens, and nothing else', () => {
+    const row = (key: string | null, spend: number, tokens?: number | null) => ({ key, label: key ?? 'Not reported', spend, share: null, tokens });
+    const r = { breakdowns: { product: [row('chat', 100, 1500), row('claude_code', 0, 900), row('credit', -5, 0), row(null, 0, 0)],
+      person: [row('p1', 0)] } };
+    expect(breakdownRows(r, 'product').map((x) => x.key)).toEqual(['chat', 'claude_code', 'credit']);
+    expect(breakdownRows(r, 'person')).toHaveLength(1); // no token figure: keep it
+    expect(breakdownRows(r, 'model')).toEqual([]);
   });
 });

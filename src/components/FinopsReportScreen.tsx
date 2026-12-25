@@ -4,7 +4,7 @@ import { useAppState } from '../context/StateContext';
 import { supabase } from '../lib/supabase';
 import { formatDate, formatMoney, formatPct } from '../lib/format';
 import {
-  DIMENSIONS, defaultPeriod, headline, monthOptions, monthPeriod, pendingReallocation, periodLabel, rowLabel, snapshotIdFromSearch, snapshotIntegrity,
+  DIMENSIONS, breakdownRows, defaultPeriod, headline, monthOptions, monthPeriod, pendingReallocation, periodLabel, rowLabel, snapshotIdFromSearch, snapshotIntegrity,
   snapshotLink, snapshotReport, stepText, type Dimension, type Reallocation, type FinopsReport, type SnapshotListItem, type SnapshotView, type Step,
 } from '../lib/finopsReport';
 import { BarList, EmptyState, InlineAlert, LoadingRows, Meter, Metric, PageHeader, Panel, Sparkline, StatusBadge, type Tone } from './ui';
@@ -529,7 +529,7 @@ const Trends: React.FC<{ r: FinopsReport }> = ({ r }) => {
 };
 
 const Breakdown: React.FC<{ r: FinopsReport; dim: Dimension }> = ({ r, dim }) => {
-  const rows = r.breakdowns[dim] ?? [];
+  const rows = breakdownRows(r, dim);
   const c = r.currency;
   if (rows.length === 0) {
     return <p className="text-body-sm text-on-surface-variant">{dim === 'application' || dim === 'person'
