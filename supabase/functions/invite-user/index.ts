@@ -104,20 +104,36 @@ Deno.serve(async (req: Request) => {
       }
     }
 
+    // Inviting never changes someone who is already a member. Role changes go
+    // through public.users, where the database protects owners; this function
+    // writes with the service role, which would skip those checks.
+    const alreadyMember = () =>
+      json({ error: 'This person is already a member. Change their role from the members list.' }, 409);
+    const findMembership = (userId: string) => supabaseAdmin
+      .from('org_members').select('role').eq('org_id', org_id).eq('user_id', userId).maybeSingle();
+
     // 3. Find or invite the auth user.
     const normalisedEmail = email.trim().toLowerCase();
     let authUserId: string | null = null;
-    let linkType: 'invite' | 'recovery' = 'invite';
+    // 'added': an existing account got access; no email is sent.
+    let linkType: 'invite' | 'recovery' | 'added' = 'invite';
 
-    const { data: existingProfile } = await supabaseAdmin
+    const { data: existingProfile, error: findErr } = await supabaseAdmin
       .from('users')
       .select('id')
       .ilike('email', normalisedEmail)
       .limit(1);
+    if (findErr) throw new Error('profile lookup failed');
     const candidateId = existingProfile?.[0]?.id;
     if (candidateId && /^[0-9a-f-]{36}$/i.test(candidateId)) {
       const { data: existing } = await supabaseAdmin.auth.admin.getUserById(candidateId);
-      if (existing?.user?.email?.toLowerCase() === normalisedEmail) authUserId = existing.user.id;
+      if (existing?.user?.email?.toLowerCase() === normalisedEmail) {
+        authUserId = existing.user.id;
+        linkType = 'added';
+        const { data: member, error: lookupErr } = await findMembership(authUserId);
+        if (lookupErr) throw new Error('membership lookup failed');
+        if (member) return alreadyMember();
+      }
     }
 
     if (!authUserId) {
@@ -133,9 +149,12 @@ Deno.serve(async (req: Request) => {
           options: { redirectTo: finalRedirectTo },
         });
         if (linkErr || !linkData?.user) {
-          console.error('[invite-user] invite failed:', authError.message);
+          console.error('[invite-user] invite failed:', authError.code ?? authError.status);
           return json({ error: 'Could not invite this email address' }, 400);
         }
+        const { data: member, error: lookupErr } = await findMembership(linkData.user.id);
+        if (lookupErr) throw new Error('membership lookup failed');
+        if (member) return alreadyMember();
         await supabaseAdmin.auth.resetPasswordForEmail(normalisedEmail, { redirectTo: finalRedirectTo });
         authUserId = linkData.user.id;
         linkType = 'recovery';
@@ -147,9 +166,11 @@ Deno.serve(async (req: Request) => {
     // 4. Membership (source of truth for access) and the display profile.
     const { error: memberErr } = await supabaseAdmin
       .from('org_members')
-      .upsert({ org_id, user_id: authUserId, role: memberRole }, { onConflict: 'org_id,user_id' });
+      .insert({ org_id, user_id: authUserId, role: memberRole });
+    // Added by someone else since the check above: leave their role alone.
+    if (memberErr?.code === '23505') return alreadyMember();
     if (memberErr) {
-      console.error('[invite-user] membership upsert failed:', memberErr.message);
+      console.error('[invite-user] membership insert failed:', memberErr.code);
       return json({ error: 'Could not add the member' }, 500);
     }
 
@@ -160,12 +181,18 @@ Deno.serve(async (req: Request) => {
         { onConflict: 'org_id,id' }
       );
     if (profileErr) {
-      console.warn('[invite-user] profile upsert warning:', profileErr.message);
+      // Without a profile the person would have access but not show up in the
+      // members list. Undo the membership added above so the invite can be retried.
+      console.error('[invite-user] profile upsert failed:', profileErr.code);
+      const { error: undoErr } = await supabaseAdmin
+        .from('org_members').delete().eq('org_id', org_id).eq('user_id', authUserId);
+      if (undoErr) console.error('[invite-user] membership undo failed:', undoErr.code);
+      return json({ error: 'Could not add the member' }, 500);
     }
 
     return json({ success: true, userId: authUserId, linkType }, 200);
   } catch (err) {
-    console.error('[invite-user] unexpected error:', err instanceof Error ? err.message : err);
+    console.error('[invite-user] unexpected error:', err instanceof Error ? err.name : 'unknown');
     return json({ error: 'Internal server error' }, 500);
   }
 });

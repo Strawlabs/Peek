@@ -5,7 +5,7 @@ import { supabase } from '../lib/supabase';
 type ToastType = 'success' | 'error' | 'info';
 
 export const UsersScreen: React.FC = () => {
-  const { users: rawUsers, deleteUser, updateUserRole, activateUser, inviteUser, refreshUsers, currentUserRole, currentOrganization } = useAppState();
+  const { users: rawUsers, deleteUser, updateUserRole, activateUser, refreshUsers, currentUserRole, currentOrganization } = useAppState();
 
   // Deduplicate by email — keep the last (most recently added) entry per email
   const users = rawUsers.reduce<typeof rawUsers>((acc, user) => {
@@ -68,19 +68,16 @@ export const UsersScreen: React.FC = () => {
       } else {
         // The Edge Function wrote the membership and profile; reload from the DB.
         await refreshUsers();
-        showToast(`✅ Invitation sent to ${email}! They will receive an email to set their password.`, 'success');
+        showToast(data?.linkType === 'added'
+          ? `✅ ${email} already had a Peek account and now has access. No email was sent.`
+          : `✅ Invitation sent to ${email}! They will receive an email to set their password.`, 'success');
         setName('');
         setEmail('');
         setShowInvite(false);
       }
     } catch (err) {
-      // Fallback: if Edge Function is not deployed yet, use the local-only path
-      console.warn('[UsersScreen] Edge function unavailable, falling back to local invite:', err);
-      inviteUser(name, email, role);
-      showToast(`⚠️ Invitation added locally (Edge Function not deployed). Deploy "invite-user" function to send real emails.`, 'info');
-      setName('');
-      setEmail('');
-      setShowInvite(false);
+      console.warn('[UsersScreen] invite failed:', err);
+      showToast('❌ The invitation could not be sent. Nothing was changed; please try again.', 'error');
     } finally {
       setSending(false);
     }
