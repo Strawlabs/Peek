@@ -8,6 +8,10 @@
 //   sk-ant-admin01-demo-noscope-…      a key without analytics access (403)
 //   sk-ant-api01-demo-compliance-…     the Enterprise org's Compliance key (activity feed, groups)
 //
+// Keys may carry a switch: -mismatch and -actorgap break reconciliation, and
+// -lateproduct reports the last 7 days with no product, as Anthropic does for
+// Enterprise since 2026-12-22 (a later refresh assigns it).
+//
 // Fault switches, chosen by the base URL (to rehearse the scheduled path):
 //   …/anthropic-mock/revoked/v1/…   every key is rejected (401), as if revoked in Anthropic
 //   …/anthropic-mock/outage/v1/…    Anthropic is unavailable (503, retry-after 1)
@@ -45,7 +49,7 @@ interface Atom {
   day: string;
   actor: Record<string, unknown>;
   model: string;
-  product: string;
+  product: string | null;
   workspace_id: string | null;
   api_key_id: string | null;
   service_tier: string;
@@ -113,6 +117,8 @@ interface Faults {
   costTypeMismatch: boolean;
   /** The actor-grouped pulls leave out user-signed-in usage. */
   actorGap: boolean;
+  /** From this day on, usage has no product yet; a later refresh assigns it (Anthropic, 2026-12-22). */
+  noProductFrom: string | null;
 }
 
 /** The analytics rows for one day, aggregated by group_by. */
@@ -120,6 +126,7 @@ function analyticsRows(family: Family, day: string, groupBy: string[], kind: 'us
   const dims = GROUPABLE.filter((g) => groupBy.includes(g));
   const byCostType = kind === 'cost' && groupBy.includes('cost_type');
   let atoms = atomsForDay(family, day);
+  if (faults.noProductFrom && day >= faults.noProductFrom) atoms = atoms.map((a) => ({ ...a, product: null }));
   if (faults.actorGap && groupBy.includes('actor')) atoms = atoms.filter((a) => a.actor.type !== 'user_actor');
   const groups = new Map<string, { group: Record<string, unknown>; atoms: Atom[] }>();
   for (const a of atoms) {
@@ -352,7 +359,8 @@ export function handleMockRequest(urlText: string, headers: Record<string, strin
     const counted = groupBy.filter((g) => g !== 'cost_type' && g !== 'token_type');
     if (counted.length > 5) return error(400, 'invalid_request_error', 'group_by accepts at most 5 values, not counting cost_type and token_type');
     if (path.endsWith('/usage') && groupBy.includes('cost_type')) return error(400, 'invalid_request_error', 'cost_type is not a valid group_by value for usage');
-    const faults: Faults = { costTypeMismatch: (key ?? '').includes('-mismatch'), actorGap: (key ?? '').includes('-actorgap') };
+    const faults: Faults = { costTypeMismatch: (key ?? '').includes('-mismatch'), actorGap: (key ?? '').includes('-actorgap'),
+      noProductFrom: (key ?? '').includes('-lateproduct') ? addDays(today, -7) : null };
     const rows: unknown[] = [];
     for (let d = start; d < endExcl && d <= watermarkDay; d = addDays(d, 1)) {
       rows.push(...analyticsRows(family, d, groupBy, path.endsWith('/usage') ? 'usage' : 'cost', faults));

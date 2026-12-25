@@ -43,7 +43,7 @@ Windows are at most 31 days. Ranges start no earlier than 2026-01-01 and no more
   - `actor_vs_primary`: the actor pull adds up to the primary pull on the dimensions both have (day, model, product, workspace, API key), for 7 usage measures and the combined amount. A mismatch is a warning only. Actor rows are never money either way.
 - **Actor attribution is stored apart** in `actor_attribution`: who used which model and product, with the tokens and the amount the actor-grouped pull reported. It is never summed into spend and never a reconciliation cell. Its rows are revised like facts.
 - **Seat fees are split by the actor pull** (assignment `assign-v0.2`). Since the primary pull has no actor, a Claude Enterprise seat fee is split by each person's input + output tokens from `actor_attribution` (`seat_usage_basis()`). For any provider account and day the actor pull covered, the primary rows are left out of the basis so tokens are not counted twice. Days it did not cover keep the primary tokens, which have no person and stay unassigned. Spend exports and ChatGPT usage still come from `consumption`. The attribution only weights the split; the money is still the invoice line.
-- **Moving from mapping version 2.** Version 2 rows were keyed by actor, version 3 rows by tier, so their keys never match. When a version 3 pull loads usage or cost for an account and day, the current version 2 rows of that day are superseded, so the day is never counted twice. A day the version 3 pull does not return (for example, because its cost was withheld) keeps its version 2 rows.
+- **Moving from mapping version 2.** Version 2 rows were keyed by actor, version 3 rows by tier, so their keys never match. When a version 3 pull loads usage or cost for an account and day, the current version 2 rows of that day are superseded, so the day is never counted twice. A day whose pull failed, or whose cost was withheld, keeps its version 2 rows.
 - A batch in the version 2 shape (cost inside `consumption` rows) is refused.
 
 - **Usage and cost are stored apart** (Phase 1 W1, PR 1.3; mapping version 2).
@@ -68,6 +68,11 @@ Windows are at most 31 days. Ranges start no earlier than 2026-01-01 and no more
 - **Source precedence.** An Enterprise activity row supersedes a Claude Team spend-export row for the same vendor, tool, day and person, so a person's tokens are never counted twice. (Before version 3 the analytics row did this; it no longer carries the person.)
 - **Revisions.** Anthropic revises figures for about 7 days after month end.
   - A changed row gets a new revision, and the old one is superseded.
+  - **A re-pull replaces the days it covers.** Since 2026-12-22 a recent Enterprise row can arrive with no product, model or context window and get one in a later refresh ([release notes](https://platform.claude.com/docs/en/release-notes/overview)). The row then has another key, so a stored usage, cost or attribution row that a successful pull no longer returns gets a zero revision marked `not_in_latest_pull`. The old figure stays as history.
+    - Covered means the pull succeeded and the day began before its `data_refreshed_at`. A failed pull, withheld cost, or a window with no export retires nothing. Enterprise activity is keyed by person and is not retired.
+    - An earlier export that comes back is applied again; a sync is `unchanged` only when it changes nothing.
+    - The sync result counts these rows as `no_longer_reported`.
+    - Data from 2026-11-01 synced before this fix can be double counted. Syncing November and December again corrects it, and picks up the higher totals Anthropic now reports for those months.
   - Re-syncing identical data reports **unchanged**.
   - Rows newer than `data_refreshed_at` are flagged `partial`.
 - **Evidence.**
