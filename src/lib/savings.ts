@@ -57,3 +57,53 @@ export function evidence(rule: SavingsRule, i: SavingsItem): string {
 }
 
 export const savingFindings = (s: Savings | null): Finding[] => (s?.findings ?? []).filter((f) => f.max_saving !== null);
+
+// ── Act and prove (savings_results) ─────────────────────────────
+
+export type ResultStatus = 'lower' | 'same' | 'higher' | 'waiting' | 'no_baseline';
+export interface SavingsAction { id: string; rule: Exclude<SavingsRule, 'unowned'>; model: string; acted_on: string; max_saving: Money | null }
+interface Window { days: number; spend: Money; requests: Money; per_request: Money | null; through?: string | null }
+export interface SavingsResult {
+  label: string; workspace: string; principal_id: string | null; scope_id: string | null; started_on: string; currency: string;
+  actions: SavingsAction[]; before: Window; after: Window; status: ResultStatus; change: Money | null; saved: Money | null;
+}
+
+/** Days of data needed after a change before Peek says whether it worked. */
+export const RESULT_DAYS = 7;
+
+export const ACTION_TEXT: Record<SavingsAction['rule'], string> = {
+  batch: 'Moved work to batches', cache: 'Cached repeated prompts', model: 'Changed the model',
+};
+
+export const RESULT_TEXT: Record<ResultStatus, { label: string; tone: 'positive' | 'negative' | 'warning' | 'neutral' }> = {
+  lower: { label: 'Cheaper', tone: 'positive' },
+  same: { label: 'No clear change', tone: 'neutral' },
+  higher: { label: 'Dearer', tone: 'negative' },
+  waiting: { label: 'Too early', tone: 'neutral' },
+  no_baseline: { label: 'Can\'t compare', tone: 'warning' },
+};
+
+/** The result in one sentence. */
+export function resultText(r: SavingsResult): string {
+  const pct = `${Math.abs(Math.round(Number(r.change ?? 0) * 100))}%`;
+  const amount = formatMoney(Math.abs(Number(r.saved ?? 0)), r.currency);
+  switch (r.status) {
+    case 'lower': return `Each request costs ${pct} less. That's ${amount} saved so far.`;
+    case 'higher': return `Each request costs ${pct} more. That's ${amount} extra so far.`;
+    case 'same': return 'The cost per request moved by less than 5%.';
+    case 'waiting': return `${r.after.days} of the ${RESULT_DAYS} days of data needed after the change.`;
+    case 'no_baseline': return 'Too little usage in the 30 days before the change.';
+  }
+}
+
+/** Cost per 1,000 requests: a single request is usually a fraction of a cent. */
+export const perThousand = (w: Pick<Window, 'per_request'>, currency: string): string =>
+  w.per_request === null ? '—' : formatMoney(Number(w.per_request) * 1000, currency);
+
+/** The recorded change that matches a finding, if any: the latest one. */
+export function doneOn(results: SavingsResult[], rule: SavingsRule, i: SavingsItem): string | null {
+  return results
+    .filter((r) => r.principal_id === (i.principal_id ?? null) && r.scope_id === (i.scope_id ?? null))
+    .flatMap((r) => r.actions).filter((a) => a.rule === rule && a.model === i.model)
+    .map((a) => a.acted_on).sort().at(-1) ?? null;
+}

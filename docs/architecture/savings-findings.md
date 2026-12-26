@@ -1,6 +1,6 @@
 # Savings findings
 
-**Status:** built 2026-12-26. **Prices read:** 2026-12-26, from Anthropic's [pricing page](https://platform.claude.com/docs/en/about-claude/pricing).
+**Status:** built 2026-12-26, act and prove included. **Prices read:** 2026-12-26, from Anthropic's [pricing page](https://platform.claude.com/docs/en/about-claude/pricing).
 
 `finops_savings(org, from, to)` answers "where could our Claude API spend be lower?" The **Savings** page shows it, and the Overview shows the largest finding of the last whole month. It replaces the simulated recommendations, whose savings were made up.
 
@@ -30,11 +30,23 @@ Peek splits each key's reported daily cost by token type using Anthropic's price
 - **Storing a cache** costs a little, which is not deducted.
 - **New models** need a row in `savings_model_price`, in a migration. A model that isn't listed gets no cheaper-model finding and the 0.1 cache read ratio.
 
+## Act and prove
+
+An owner or admin marks a finding as done and gives the date of the change (within the last 90 days). `savings_action` keeps the finding as it was shown. `savings_results` then compares **cost per request** on that key and workspace, Messages API and batches together:
+
+- **Before:** the 30 days before the change. **After:** up to 90 days after it. The day itself is left out, and so are days without both cost and requests.
+- **Saved so far** = (cost per request before − after) × requests after. Using Claude less is not a saving.
+- **Verdicts:** under 7 days of data after the change is "Too early", and under 7 days before it is "Can't compare". A move of less than 5% is "No clear change" and claims no amount. A dearer key is shown as dearer.
+- **No double counting:** changes to one key within 90 days share one comparison, starting at the first. A change dated before a recorded one is refused; undo the later one first.
+- Recording and undoing are in the audit trail.
+
+**What it can't tell:** cost per request also moves when the work changes, such as longer documents. If the work moves to another key, the comparison can't follow it. The 7-day, 30-day, 90-day and 5% limits are our own choices.
+
 ## Where it sits in the customer lifecycle
 
 1. **Connect (day 1).** A read-only Anthropic key and other vendors' files. *Value:* spend by model, key and workspace, with no gateway or seat list.
 2. **Assign owners (day 1–2).** Link keys and workspaces to applications and people. *Value:* who and what the money went to. An agent with its own key can be set up as an application.
 3. **Check the money (week 1).** Invoices, plus seats only if the customer pays per seat. *Value:* figures finance can trust.
 4. **Findings (week 1).** This page. *Value:* what to change, who should do it and what it can save.
-5. **Act and prove (monthly).** *Not built:* recording that a finding was acted on and comparing the next month. Today the customer compares months in the report.
+5. **Act and prove (monthly).** Mark a finding as done; Peek shows whether the key got cheaper. *Value:* proof that a change worked, in money.
 6. **Go deeper (opt-in).** *Not built:* cost per agent task through a gateway or OpenTelemetry, with the customer's consent.
