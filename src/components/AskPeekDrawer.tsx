@@ -23,7 +23,7 @@ const MODEL_OPTIONS = [
 ];
 
 export const AskPeekDrawer: React.FC<AskPeekDrawerProps> = ({ isOpen, onClose }) => {
-  const { requests, recommendations, policies, providers, routeGatewayRequest, authSession, users } = useAppState();
+  const { requests, policies, providers, routeGatewayRequest, authSession, users } = useAppState();
 
   const userEmail = authSession?.email?.toLowerCase() || '';
   const userRecord = users.find(u => u.email.toLowerCase() === userEmail);
@@ -137,15 +137,7 @@ export const AskPeekDrawer: React.FC<AskPeekDrawerProps> = ({ isOpen, onClose })
           const activePolicies = policies.filter(p => p.active).map(p => p.name).join(', ');
           aiResponseText = `Currently active policies: **${activePolicies}**.\n\nTelemetry Logs Summary:\n- **${piiCount}** PII leaks flagged/blocked.\n- **${policyCount}** model restriction violations logged.\n\nView details in **Governance Center → Compliance Audit Logs**.`;
         } else if (query.includes('reduce') || query.includes('save') || query.includes('optimize')) {
-          const activeRecs = recommendations.filter(r => r.status === 'active');
-          if (activeRecs.length > 0) {
-            const savings = activeRecs.reduce((sum, r) => sum + r.savings, 0);
-            aiResponseText = `We identified **${activeRecs.length}** optimization opportunities saving **$${savings.toLocaleString()}/month**:\n\n` + 
-              activeRecs.map(r => `* **${r.title}**: Savings of **$${r.savings}** (Confidence: ${r.confidence}%).`).join('\n') +
-              `\n\nApprove in **Intelligence Center**.`;
-          } else {
-            aiResponseText = "All identified optimization recommendations have been applied or dismissed.";
-          }
+          aiResponseText = 'Open **Savings** in the menu. It lists where your Claude API spend could be lower, worked out from your own reported costs, with the keys and owners behind each finding.';
         } else {
           aiResponseText = `Task processed using **${activeModelConfig.providerName} (${activeModelConfig.label})**.\n\nQuery: "${text}"\n\n- Account: ${accountDisplayName}\n- Latency: ${routeRes.latency}s\n- Cost: $${routeRes.cost.toFixed(5)}\n- Tokens: ${routeRes.tokens}\n\n*This interaction has been logged to your Dashboard Telemetry & Audit Logs.*`;
         }

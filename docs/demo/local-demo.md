@@ -69,7 +69,7 @@ This account exists only in the local seed. Never create it on a hosted project.
 Open **Data sources → Upload files**, pick each source type and upload, in this order (the page preselects the next missing one):
 
 1. **Invoices:** `invoices_2026-10.csv`. Two invoices, Anthropic 1,290.00 and OpenAI 100.00.
-2. **Seat inventory:** `seat_inventory_2026-10.csv`. Nine seats. The `.xlsx` version only has two rows, and shows that spreadsheets load too.
+2. **Subscription seats** (optional in general; the demo uses them): `seat_inventory_2026-10.csv`. Nine seats. The `.xlsx` version only has two rows, and shows that spreadsheets load too.
 3. **Claude Team spend:** `claude_team_spend_2026-10.csv`. One user (`contractor@other.test`) is not in the people list and shows up under *Unmatched identities*.
 4. **ChatGPT workspace:** `chatgpt_workspace_users_2026-10.csv`.
 
@@ -133,7 +133,7 @@ The key is still sealed with the local key-encryption key, not Cloud KMS, so thi
 ## 5c. Spend overview before the invoice (optional)
 To see early figures, start from a fresh `supabase db reset` and change the order:
 1. **Anthropic:** sync `sk-ant-admin01-demo-console` for 2026-10-01 to 2026-10-31.
-2. **Upload files → Seat inventory:** the seat file loads without an invoice.
+2. **Upload files → Subscription seats:** the seat file loads without an invoice.
 3. **Verify → Spend overview**, month October 2026:
    - **Provisional** usage of $1,000.00, from the cost API.
    - **Estimated** seats, not priced yet.

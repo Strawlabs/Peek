@@ -8,7 +8,7 @@ import { AskPeekDrawer } from './components/AskPeekDrawer';
 import { OverviewScreen } from './components/OverviewScreen';
 import { SpendAnalyticsScreen } from './components/SpendAnalyticsScreen';
 import { GovernanceCenterScreen } from './components/GovernanceCenterScreen';
-import { IntelligenceCenterScreen } from './components/IntelligenceCenterScreen';
+import { SavingsScreen } from './components/SavingsScreen';
 import { TokenBenefitScreen } from './components/TokenBenefitScreen';
 import { ProxyPlaygroundScreen } from './components/ProxyPlaygroundScreen';
 import { UsersScreen } from './components/UsersScreen';
@@ -262,7 +262,7 @@ function AppShell() {
       case 'overview': return <OverviewScreen setScreen={setScreen} />;
       case 'spend': return <SpendAnalyticsScreen />;
       case 'governance': return <GovernanceCenterScreen />;
-      case 'intelligence': return <IntelligenceCenterScreen />;
+      case 'intelligence': return <SavingsScreen setScreen={setScreen} />;
       case 'models': return <ConnectedModelsInventoryScreen />;
       case 'tba': return <TokenBenefitScreen />;
       case 'reports': return <ReportsScreen />;
