@@ -29,6 +29,7 @@ function allocRetryable(e: unknown): boolean {
 const RPC_ARGS: Record<string, Record<string, string>> = {
   connector_ingest: { p_org_id: 'text', p_connector_id: 'uuid', p_batch: 'jsonb' },
   connector_ingest_directory: { p_org_id: 'text', p_connector_id: 'uuid', p_batch: 'jsonb' },
+  connector_ingest_admin_listing: { p_org_id: 'text', p_connector_id: 'uuid', p_batch: 'jsonb' },
   connector_record_failure: { p_org_id: 'text', p_connector_id: 'uuid', p_runs: 'jsonb' },
 };
 

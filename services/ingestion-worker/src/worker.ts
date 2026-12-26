@@ -195,7 +195,13 @@ export async function runOnce(deps: WorkerDeps): Promise<boolean> {
     }
     // Keep the task record small: counts and status, not rows.
     const summary = Object.fromEntries(Object.entries(result).filter(([k]) =>
-      ['status', 'rows', 'window_start', 'window_end', 'complete_through', 'warnings', 'activity_window'].includes(k)));
+      ['status', 'rows', 'window_start', 'window_end', 'complete_through', 'warnings', 'activity_window', 'directory', 'listing'].includes(k)));
+    // Members, keys and workspaces load after the usage and never fail the
+    // sync, so a refused load must be visible here: on the task and in the log.
+    for (const part of ['directory', 'listing'] as const) {
+      const p = result[part] as { error?: string; code?: string | null } | null | undefined;
+      if (p?.error) log('error', 'part of the sync was not loaded', { ...fields, part, error: p.error, code: p.code ?? null });
+    }
     // The sync records a source that failed inside its result rather than
     // throwing. A transient failure (Anthropic down or rate limiting) means the
     // window is incomplete, so the task is retried; whatever did load is kept

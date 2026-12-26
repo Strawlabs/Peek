@@ -13,6 +13,7 @@ import { AnthropicAdminClient, ANALYTICS_USAGE_COST_BETA, type AnthropicApiError
 import { handleMockRequest } from '../../supabase/functions/_shared/anthropic/mock.ts';
 import type { IngestPort } from '../../supabase/functions/_shared/anthropic/run.ts';
 import { LocalUnwrapper, importKekPublicKey, sealSecret, toBase64 } from '../../supabase/functions/_shared/crypto/envelope.ts';
+import { postgresWorkerDb, type Sql } from './src/db.ts';
 import { runOnce, type Lease, type Outcome, type WorkerDb } from './src/worker.ts';
 
 function assert(cond: unknown, msg: string): asserts cond {
@@ -103,6 +104,50 @@ Deno.test('worker: opens the sealed key, syncs the window, reports counts only, 
   assert(!JSON.stringify(calls.finish[0].result).includes('"usage":['), 'no rows on the task record');
   assert(!logs.join('\n').includes(KEY), 'key not logged');
   assert(!(await runOnce(deps)), 'queue empty afterwards');
+});
+
+// The other tests use a fake port, which accepts any call. This one goes
+// through the real port, whose list of permitted calls must cover the sync.
+Deno.test('worker: a Console sync also loads keys and workspaces through the real database port', async () => {
+  const { deps, calls } = await setup();
+  const orig = deps.db.lease;
+  deps.db.lease = async (w, n) => {
+    const l = await orig(w, n);
+    return l && { ...l, connector: { ...l.connector!, capabilities: [...l.connector!.capabilities,
+      { adapter: 'admin_api_keys', status: 'ok' }, { adapter: 'admin_workspaces', status: 'ok' }] } } as Lease;
+  };
+  const queries: string[] = [];
+  const batches: Array<Record<string, unknown>> = [];
+  const sql = {
+    unsafe: async (q: string, params: unknown[] = []) => {
+      queries.push(q);
+      if (q.includes('connector_ingest_admin_listing')) batches.push(params[2] as Record<string, unknown>);
+      return [{ r: { status: 'loaded' } }];
+    },
+    begin: async (fn: (tx: Sql) => Promise<unknown>) => await fn(sql as unknown as Sql),
+  };
+  deps.db.port = postgresWorkerDb(sql as unknown as Sql, { backend: 'test', put: async () => {} } as never).port;
+  await runOnce(deps);
+  assertEquals(queries.filter((q) => q.includes('connector_ingest')).map((q) => /public\.(\w+)/.exec(q)![1]),
+    ['connector_ingest', 'connector_ingest_admin_listing'], 'both loads reached the database');
+  assert((batches[0].keys as unknown[]).length > 0 && (batches[0].workspaces as unknown[]).length > 0, 'with keys and workspaces');
+  assertEquals((calls.finish[0].result as Record<string, unknown>).listing, { status: 'loaded' }, 'recorded on the task');
+});
+
+Deno.test('worker: a refused key list is on the task and in the log, and the usage still counts', async () => {
+  const { deps, calls, logs } = await setup();
+  const orig = deps.db.lease;
+  deps.db.lease = async (w, n) => {
+    const l = await orig(w, n);
+    return l && { ...l, connector: { ...l.connector!, capabilities: [...l.connector!.capabilities, { adapter: 'admin_api_keys', status: 'ok' }] } } as Lease;
+  };
+  const port = deps.db.port('t1');
+  deps.db.port = () => ({ ...port, rpc: async (fn, args) =>
+    fn === 'connector_ingest_admin_listing' ? { data: null, error: { code: '42501', message: 'refused' } } : port.rpc(fn, args) });
+  await runOnce(deps);
+  assertEquals(calls.finish[0].outcome, 'succeeded', 'the usage sync stands');
+  assertEquals((calls.finish[0].result as { listing?: { code?: string } }).listing?.code, '42501', 'the refusal is on the task');
+  assert(logs.some((l) => l.startsWith('part of the sync was not loaded')), 'and logged');
 });
 
 Deno.test('worker: an allocate task runs the allocation alone, with no key and no provider call', async () => {

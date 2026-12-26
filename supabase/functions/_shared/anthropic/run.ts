@@ -306,7 +306,7 @@ export async function runAnalyticsSync(
     const d = await pullMembers(client);
     const res = await ingestDirectory(port, orgId, connectorId, today, 'members', 'anthropic.directory.v1', { members: d.members },
       d.runs.map((r) => ({ ...r, window_start: today, window_end: today })), [], null);
-    directory = res.error ? { error: 'Members could not be loaded' } : (res.data as Record<string, unknown>);
+    directory = res.error ? { error: 'Members could not be loaded', code: res.error.code ?? null } : (res.data as Record<string, unknown>);
   }
 
   // Claude Console: the Admin API's keys and workspaces. A failure here never fails the sync.
@@ -317,7 +317,7 @@ export async function runAnalyticsSync(
     const res = await port.rpc('connector_ingest_admin_listing', {
       p_org_id: orgId, p_connector_id: connectorId, p_batch: { keys: l.keys, workspaces: l.workspaces, runs: l.runs },
     });
-    listing = res.error ? { error: 'Keys and workspaces could not be loaded' } : (res.data as Record<string, unknown>);
+    listing = res.error ? { error: 'Keys and workspaces could not be loaded', code: res.error.code ?? null } : (res.data as Record<string, unknown>);
   }
 
   return {

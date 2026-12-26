@@ -101,7 +101,9 @@ Migration: `20270107000000_admin_key_listing.sql`. Screen: `src/components/Bindi
 
 For Claude Console organizations, the probe now also tests two Admin API lists: `admin_api_keys` (`GET /v1/organizations/api_keys`) and `admin_workspaces` (`GET /v1/organizations/workspaces`). The field list was checked against the API reference on 2026-12-07; see `supabase/functions/_shared/anthropic/admin.ts`.
 
-When a list is readable, each analytics sync loads it through `connector_ingest_admin_listing`:
+When a list is readable, each analytics sync loads it through `connector_ingest_admin_listing`. The background worker may only call the functions named in `RPC_ARGS` (`services/ingestion-worker/src/db.ts`), so a new load must be added there too. If the load is refused, the usage sync still succeeds; the refusal is recorded on the task (`result.listing`) and logged as an error.
+
+What it loads:
 
 - **Workspaces** become scopes, and get their names and `archived_at`. This works even for a workspace with no usage.
 - **Keys** go into `provider_key_listing` with these fields:
