@@ -181,7 +181,7 @@ export const OverviewScreen: React.FC<OverviewScreenProps> = ({ setScreen }) => 
         <Panel title="Largest saving found" description="In last month's Claude API spend"
           actions={<button onClick={() => setScreen('intelligence')} className={`${btn.ghost} h-8 text-primary`}>View savings <ArrowRight aria-hidden className="size-4" /></button>}>
           <p className="text-body-md text-on-surface">
-            <span className="num font-semibold">Up to {formatMoney(topSaving.max_saving ?? 0, saving?.currency ?? 'USD')}</span>: {FINDING_TEXT[topSaving.rule].title.toLowerCase()}.
+            <span className="num font-semibold">Up to {formatMoney(topSaving.max_saving ?? 0, saving?.currency ?? 'USD', 2)}</span>: {FINDING_TEXT[topSaving.rule].title.toLowerCase()}.
           </p>
         </Panel>
       )}

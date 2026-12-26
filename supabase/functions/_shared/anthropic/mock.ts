@@ -10,11 +10,14 @@
 //
 // Keys may carry a switch: -mismatch and -actorgap break reconciliation, and
 // -lateproduct reports the last 7 days with no product, as Anthropic does for
-// Enterprise since 2026-12-22 (a later refresh assigns it).
+// Enterprise since 2026-12-22 (a later refresh assigns it). -xl answers for a
+// bigger organization with four months of usage (mockLarge.ts).
 //
 // Fault switches, chosen by the base URL (to rehearse the scheduled path):
 //   …/anthropic-mock/revoked/v1/…   every key is rejected (401), as if revoked in Anthropic
 //   …/anthropic-mock/outage/v1/…    Anthropic is unavailable (503, retry-after 1)
+
+import { LARGE_MEMBERS, LARGE_PEOPLE, LARGE_WORKSPACES, largeActiveUsers, largeActivity, largeApiKeys, largeAtomsForDay } from './mockLarge.ts';
 
 export interface MockResponse {
   status: number;
@@ -45,7 +48,7 @@ function familyFor(key: string | null): Family | 'noscope' | 'compliance' | null
  * API can group by that Peek uses), with its cost split by cost_type. Responses
  * aggregate atoms by the requested group_by, as the API does.
  */
-interface Atom {
+export interface Atom {
   day: string;
   actor: Record<string, unknown>;
   model: string;
@@ -57,6 +60,7 @@ interface Atom {
   output: number;
   cacheRead: number;
   cache5m: number;
+  cache1h?: number;
   webSearch: number;
   requests: number;
   /** cost_type -> [amount, list_amount] in cents. */
@@ -67,7 +71,8 @@ const user = (id: string, email: string, name: string) => ({ type: 'user_actor',
 const cents = (c: number) => c.toFixed(6);
 
 /** Usage for one day. October 2026 matches the pilot fixtures' invoices. */
-function atomsForDay(family: Family, day: string): Atom[] {
+function atomsForDay(family: Family, day: string, large = false): Atom[] {
+  if (large) return largeAtomsForDay(family, day);
   const d = Number(day.slice(8, 10));
   const atoms: Atom[] = [];
   if (family === 'console') {
@@ -119,13 +124,15 @@ interface Faults {
   actorGap: boolean;
   /** From this day on, usage has no product yet; a later refresh assigns it (Anthropic, 2026-12-22). */
   noProductFrom: string | null;
+  /** Answer for the larger organization. */
+  large: boolean;
 }
 
 /** The analytics rows for one day, aggregated by group_by. */
 function analyticsRows(family: Family, day: string, groupBy: string[], kind: 'usage' | 'cost', faults: Faults): unknown[] {
   const dims = GROUPABLE.filter((g) => groupBy.includes(g));
   const byCostType = kind === 'cost' && groupBy.includes('cost_type');
-  let atoms = atomsForDay(family, day);
+  let atoms = atomsForDay(family, day, faults.large);
   if (faults.noProductFrom && day >= faults.noProductFrom) atoms = atoms.map((a) => ({ ...a, product: null }));
   if (faults.actorGap && groupBy.includes('actor')) atoms = atoms.filter((a) => a.actor.type !== 'user_actor');
   const groups = new Map<string, { group: Record<string, unknown>; atoms: Atom[] }>();
@@ -145,9 +152,9 @@ function analyticsRows(family: Family, day: string, groupBy: string[], kind: 'us
       out.push({ ...base, group, usage: {
         uncached_input_tokens: sum((a) => a.uncached), output_tokens: sum((a) => a.output),
         cache_read_input_tokens: sum((a) => a.cacheRead),
-        cache_creation: { ephemeral_5m_input_tokens: sum((a) => a.cache5m), ephemeral_1h_input_tokens: 0 },
+        cache_creation: { ephemeral_5m_input_tokens: sum((a) => a.cache5m), ephemeral_1h_input_tokens: sum((a) => a.cache1h ?? 0) },
         requests: sum((a) => a.requests), server_tool_use: { web_search_requests: sum((a) => a.webSearch) },
-        total_tokens: sum((a) => a.uncached + a.output + a.cacheRead + a.cache5m),
+        total_tokens: sum((a) => a.uncached + a.output + a.cacheRead + a.cache5m + (a.cache1h ?? 0)),
       } });
     } else if (byCostType) {
       const types = [...new Set(as.flatMap((a) => Object.keys(a.costs)))].sort();
@@ -266,11 +273,11 @@ function paginateById<T extends { id?: string; user_id?: string }>(rows: T[], li
   return { status: 200, body: { data: slice, has_more: start + limit < rows.length, first_id: slice[0] ? idOf(slice[0]) : null, last_id: slice.length ? idOf(slice[slice.length - 1]) : null } };
 }
 
-function directoryRequest(path: string, family: Family | 'noscope' | 'compliance', q: Record<string, string | string[]>): MockResponse | null {
+function directoryRequest(path: string, family: Family | 'noscope' | 'compliance', q: Record<string, string | string[]>, large: boolean): MockResponse | null {
   const limit = (dflt: number, max: number) => Math.min(Math.max(Number(q.limit ?? dflt) || dflt, 1), max);
   if (path === '/v1/organizations/users') {
     if (family !== 'enterprise') return error(403, 'permission_error', 'Missing required scopes. Needed one of: [read:members, read:org_audit]');
-    return paginateById(MEMBERS, limit(20, 1000), q.after_id as string | undefined);
+    return paginateById(large ? LARGE_MEMBERS : MEMBERS, limit(20, 1000), q.after_id as string | undefined);
   }
   const members = /^\/v1\/organizations\/rbac_groups\/([^/]+)\/members$/.exec(path);
   if (path === '/v1/organizations/rbac_groups' || members) {
@@ -319,6 +326,7 @@ export function handleMockRequest(urlText: string, headers: Record<string, strin
   if (!family) return error(401, 'authentication_error', 'invalid x-api-key');
   if (!headers['anthropic-version']) return error(400, 'invalid_request_error', 'anthropic-version header is required');
 
+  const large = (key ?? '').includes('-xl');
   const q = parseQuery(url);
   const today = now.toISOString().slice(0, 10);
   const refreshed = new Date(now.getTime() - 3 * 3_600_000).toISOString();
@@ -327,14 +335,15 @@ export function handleMockRequest(urlText: string, headers: Record<string, strin
     if (family !== 'console') return error(403, 'permission_error', 'This key cannot manage the organization');
     const lim = Math.min(Math.max(Number(q.limit ?? 20) || 20, 1), 1000);
     if (path.endsWith('/workspaces')) {
-      const all = q.include_default === 'true' ? [DEFAULT_WORKSPACE, ...MOCK_WORKSPACES] : MOCK_WORKSPACES;
+      const listed = large ? LARGE_WORKSPACES : [DEFAULT_WORKSPACE, ...MOCK_WORKSPACES];
+      const all = q.include_default === 'true' ? listed : listed.filter((w) => w.name !== 'Default');
       const rows = all.filter((w) => q.include_archived === 'true' || !w.archived_at);
       return paginateById(rows, lim, q.after_id as string | undefined);
     }
-    return paginateById(mockApiKeys(now), lim, q.after_id as string | undefined);
+    return paginateById<{ id: string }>(large ? largeApiKeys() : mockApiKeys(now), lim, q.after_id as string | undefined);
   }
 
-  const dir = directoryRequest(path, family, q);
+  const dir = directoryRequest(path, family, q, large);
   if (dir) return dir;
   if (family === 'compliance') {
     return error(403, 'permission_error', 'Missing required scopes. Got: [read:compliance_activities, read:compliance_org_data, read:rbac_groups] Needed one of: [read:analytics]');
@@ -342,7 +351,8 @@ export function handleMockRequest(urlText: string, headers: Record<string, strin
 
   if (path === '/v1/organizations/me') {
     if (family !== 'console') return error(403, 'permission_error', 'This key cannot read organization info');
-    return { status: 200, body: { id: 'org_01DEMOCONSOLE', type: 'organization', name: 'Acme Platform (demo)' } };
+    return { status: 200, body: large ? { id: 'org_01MERIDIANCONSOLE', type: 'organization', name: 'Meridian API (synthetic)' }
+      : { id: 'org_01DEMOCONSOLE', type: 'organization', name: 'Acme Platform (demo)' } };
   }
 
   if (path === '/v1/organizations/analytics/usage' || path === '/v1/organizations/analytics/cost') {
@@ -362,7 +372,7 @@ export function handleMockRequest(urlText: string, headers: Record<string, strin
     if (counted.length > 5) return error(400, 'invalid_request_error', 'group_by accepts at most 5 values, not counting cost_type and token_type');
     if (path.endsWith('/usage') && groupBy.includes('cost_type')) return error(400, 'invalid_request_error', 'cost_type is not a valid group_by value for usage');
     const faults: Faults = { costTypeMismatch: (key ?? '').includes('-mismatch'), actorGap: (key ?? '').includes('-actorgap'),
-      noProductFrom: (key ?? '').includes('-lateproduct') ? addDays(today, -7) : null };
+      noProductFrom: (key ?? '').includes('-lateproduct') ? addDays(today, -7) : null, large };
     const rows: unknown[] = [];
     for (let d = start; d < endExcl && d <= watermarkDay; d = addDays(d, 1)) {
       rows.push(...analyticsRows(family, d, groupBy, path.endsWith('/usage') ? 'usage' : 'cost', faults));
@@ -378,7 +388,7 @@ export function handleMockRequest(urlText: string, headers: Record<string, strin
       const date = String(q.date ?? '');
       if (!date) return error(400, 'invalid_request_error', 'date is required');
       if (date > latest) return error(400, 'invalid_request_error', `Data for ${date} is not available yet; the latest available day is ${latest}`);
-      const users = atomsForDay('enterprise', date)
+      const users = large ? largeActivity(date) : atomsForDay('enterprise', date)
         .filter((r) => r.actor.type === 'user_actor')
         .map((r) => {
           const a = r.actor as { user_id: string; email_address: string };
@@ -405,8 +415,8 @@ export function handleMockRequest(urlText: string, headers: Record<string, strin
     if (s > latest) return error(400, 'invalid_request_error', `Data for ${s} is not available yet; the latest available day is ${latest}`);
     const out: unknown[] = [];
     for (let d = s; d && d < e && d <= latest; d = addDays(d, 1)) {
-      const active = atomsForDay('enterprise', d).length;
-      out.push({ starting_at: `${d}T00:00:00Z`, ending_at: `${addDays(d, 1)}T00:00:00Z`, assigned_seat_count: 5, pending_invite_count: 0, daily_active_user_count: active, weekly_active_user_count: 4, monthly_active_user_count: 4 });
+      const active = large ? largeActiveUsers(d, 1) : atomsForDay('enterprise', d).length;
+      out.push({ starting_at: `${d}T00:00:00Z`, ending_at: `${addDays(d, 1)}T00:00:00Z`, assigned_seat_count: large ? LARGE_PEOPLE.length : 5, pending_invite_count: 0, daily_active_user_count: active, weekly_active_user_count: large ? largeActiveUsers(d, 7) : 4, monthly_active_user_count: large ? largeActiveUsers(d, 30) : 4 });
     }
     return paginate(out, Math.min(Number(q.limit ?? 100) || 100, 1000), q.page as string | undefined);
   }

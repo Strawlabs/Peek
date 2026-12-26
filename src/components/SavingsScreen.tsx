@@ -101,7 +101,7 @@ export const SavingsScreen: React.FC<{ setScreen: (s: string) => void }> = ({ se
         <>
           {savings.length === 0 && (
             <InlineAlert tone="neutral" title="No saving worth at least 1% of spend was found">
-              Peek checked {formatMoney(s.assessed, s.currency)} of standard-rate Claude API cost for batching, caching and model choice.
+              Peek checked {formatMoney(s.assessed, s.currency, 2)} of standard-rate Claude API cost for batching, caching and model choice.
             </InlineAlert>
           )}
           {savings.length > 1 && (
@@ -112,10 +112,10 @@ export const SavingsScreen: React.FC<{ setScreen: (s: string) => void }> = ({ se
           {s.findings.map((f) => <FindingPanel key={f.rule} f={f} currency={s.currency} canManage={canManage} setScreen={setScreen}
             results={own?.rows ?? []} record={record} today={today} />)}
           <p className="text-body-sm text-on-surface-variant">
-            Checked for savings: {formatMoney(s.assessed, s.currency)} of {formatMoney(s.reported_usage, s.currency)} usage spend
+            Checked for savings: {formatMoney(s.assessed, s.currency, 2)} of {formatMoney(s.reported_usage, s.currency, 2)} usage spend
             {s.period.data_through ? `, with data through ${formatDate(s.period.data_through)}` : ''}. Only Claude API messages at the standard rate are checked;
             subscriptions, Claude Code and other vendors are not.
-            {Number(s.without_tokens) > 0 && ` ${formatMoney(s.without_tokens, s.currency)} had no token detail, so it was checked for batching only.`}
+            {Number(s.without_tokens) > 0 && ` ${formatMoney(s.without_tokens, s.currency, 2)} had no token detail, so it was checked for batching only.`}
             {' '}Anthropic's prices were read on {formatDate(s.prices_read_on)}.
           </p>
         </>
@@ -226,9 +226,9 @@ const FindingPanel: React.FC<{
       actions={f.rule === 'unowned' && canManage
         ? <button className={btn.secondary} onClick={() => setScreen('bindings')}>Assign owners <ArrowRight aria-hidden className="size-4" /></button> : undefined}>
       <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
-        <span className="num text-headline-md font-semibold text-on-surface">{saving ? saving.max : formatMoney(f.spend, currency)}</span>
+        <span className="num text-headline-md font-semibold text-on-surface">{saving ? saving.max : formatMoney(f.spend, currency, 2)}</span>
         <span className="text-body-sm text-on-surface-variant">
-          {saving ? `on ${formatMoney(f.spend, currency)} of spend this month. ${saving.perTenth}.` : 'this month with no owner'}
+          {saving ? `on ${formatMoney(f.spend, currency, 2)} of spend this month. ${saving.perTenth}.` : 'this month with no owner'}
         </span>
       </div>
       <p className="mt-1 max-w-3xl text-body-sm text-on-surface-variant">{text.limit}</p>
@@ -253,8 +253,8 @@ const FindingPanel: React.FC<{
                 </td>
                 {saving && <td className={`${table.td} pr-4`}>{i.owners?.length ? i.owners.join(', ') : <StatusBadge tone="warning">No owner</StatusBadge>}</td>}
                 {saving && <td className={`${table.td} pr-4 text-on-surface-variant`}>{evidence(f.rule, i)}</td>}
-                <td className={`${table.td} num text-right`}>{formatMoney(i.spend, currency)}</td>
-                {saving && <td className={`${table.td} num pl-4 text-right font-medium`}>{formatMoney(i.max_saving ?? 0, currency)}</td>}
+                <td className={`${table.td} num text-right`}>{formatMoney(i.spend, currency, 2)}</td>
+                {saving && <td className={`${table.td} num pl-4 text-right font-medium`}>{formatMoney(i.max_saving ?? 0, currency, 2)}</td>}
                 {saving && (
                   <td className={`${table.td} pl-4`}>
                     <DoneCell done={doneOn(results, f.rule, i)} canManage={canManage} today={today} label={`${text.title}, ${i.label}`} record={(day) => record(f, i, day)} />

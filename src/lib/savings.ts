@@ -44,7 +44,7 @@ export const FINDING_TEXT: Record<SavingsRule, FindingText> = {
 /** "Up to $40.00", and what each tenth of the work is worth. Null when the finding claims no saving. */
 export function savingText(f: Pick<Finding, 'max_saving'>, currency: string): { max: string; perTenth: string } | null {
   if (f.max_saving === null) return null;
-  return { max: `Up to ${formatMoney(f.max_saving, currency)}`, perTenth: `${formatMoney(Number(f.max_saving) / 10, currency)} for every 10% you change` };
+  return { max: `Up to ${formatMoney(f.max_saving, currency, 2)}`, perTenth: `${formatMoney(Number(f.max_saving) / 10, currency, 2)} for every 10% you change` };
 }
 
 /** The measured facts behind an item, in words. */
@@ -86,7 +86,7 @@ export const RESULT_TEXT: Record<ResultStatus, { label: string; tone: 'positive'
 /** The result in one sentence. */
 export function resultText(r: SavingsResult): string {
   const pct = `${Math.abs(Math.round(Number(r.change ?? 0) * 100))}%`;
-  const amount = formatMoney(Math.abs(Number(r.saved ?? 0)), r.currency);
+  const amount = formatMoney(Math.abs(Number(r.saved ?? 0)), r.currency, 2);
   switch (r.status) {
     case 'lower': return `Each request costs ${pct} less. That's ${amount} saved so far.`;
     case 'higher': return `Each request costs ${pct} more. That's ${amount} extra so far.`;

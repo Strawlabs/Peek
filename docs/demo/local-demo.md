@@ -89,6 +89,15 @@ Open **Data sources → Anthropic**. The period defaults to the loaded invoices'
 | `sk-ant-api01-demo-enterprise` | A Claude Enterprise org: seat usage by Alice, Bob, Dave and the contractor, plus daily activity and seat summaries. |
 | `sk-ant-admin01-demo-noscope` | A key without analytics access. **Test connection** explains which scope is missing and saves nothing. |
 
+For a realistic size, two keys answer for **Meridian**, an invented company with 120 people, 11 API keys and usage from September 2026 on (`supabase/functions/_shared/anthropic/mockLarge.ts` lists the patterns planted in it):
+
+| Key | What it simulates |
+|---|---|
+| `sk-ant-admin01-demo-console-xl` | Its Claude Console org: about $18,000 to $20,000 a month |
+| `sk-ant-api01-demo-enterprise-xl` | Its Claude Enterprise org: 120 seats, 17 of them never used |
+
+Load it in a workspace of its own (**Admin → Organizations**), with the files in `src/test/fixtures/large/`: both invoice files, the seat list, then ChatGPT usage. The invoices agree with what the mock reports. Syncing three months of the Enterprise org by hand takes about two minutes. After changing the generator, rebuild the files with `node scripts/make-large-demo-files.ts`.
+
 Steps:
 1. Click **Test connection**, then **Sync usage and cost**.
 2. Sync the same period again: it reports **unchanged**.

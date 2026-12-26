@@ -73,6 +73,8 @@ interface SyncRunRow {
 }
 
 const ADAPTER_LABELS: Record<string, string> = {
+  admin_api_keys: 'API keys (names, expiry)',
+  admin_workspaces: 'Workspaces (names)',
   analytics_usage: 'Usage (tokens, requests)',
   analytics_cost: 'Cost by component (USD, reported)',
   analytics_cost_combined: 'Combined cost (check only)',
