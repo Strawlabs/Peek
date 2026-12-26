@@ -343,9 +343,17 @@ export async function syncRange(
       status: failure ? 'failed' : 'ok', pages, rows_read: read, data_refreshed_at: null, error: failure,
     });
 
-    try {
+    // Summaries end before ending_date, which can be at most today: today has no summary yet.
+    const summariesEnd = lastDay < today ? addDays(lastDay, 1) : today;
+    const summariesRun = (over: Partial<AdapterRun>): AdapterRun => ({
+      adapter: 'enterprise_summaries', window_start: start, window_end: lastDay,
+      status: 'ok', pages: 0, rows_read: 0, data_refreshed_at: null, error: null, ...over });
+    if (start >= summariesEnd) {
+      runs.push(summariesRun({ status: 'skipped' }));
+      warnings.push('Enterprise daily summaries for today are available from tomorrow.');
+    } else try {
       const res = await client.getAll<Record<string, unknown>>('/v1/organizations/analytics/summaries', {
-        starting_date: start, ending_date: addDays(lastDay, 1), limit: 100,
+        starting_date: start, ending_date: summariesEnd, limit: 100,
       });
       for (const s of res.rows) {
         const date = String(s.starting_at ?? '').slice(0, 10);
@@ -355,9 +363,12 @@ export async function syncRange(
         void _s; void _e;
         summaries.push({ summary_date: date, metrics });
       }
-      runs.push({ adapter: 'enterprise_summaries', window_start: start, window_end: lastDay, status: 'ok', pages: res.pages, rows_read: res.rows.length, data_refreshed_at: null, error: null });
+      runs.push(summariesRun({ pages: res.pages, rows_read: res.rows.length }));
     } catch (e) {
-      runs.push({ adapter: 'enterprise_summaries', window_start: start, window_end: lastDay, status: 'failed', pages: 0, rows_read: 0, data_refreshed_at: null, error: errInfo(e) });
+      // A start so recent that no day is available yet is not a failure.
+      const tooRecent = e instanceof AnthropicApiError && e.kind === 'bad_request' && start >= addDays(today, -3);
+      runs.push(summariesRun(tooRecent ? { status: 'skipped' } : { status: 'failed', error: errInfo(e) }));
+      if (tooRecent) warnings.push(`Enterprise daily summaries are not available from ${start} yet.`);
     }
   }
 

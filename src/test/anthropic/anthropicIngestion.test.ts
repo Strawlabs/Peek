@@ -230,6 +230,29 @@ describe('mergeUsageAndCost', () => {
     });
   });
 
+  it('adds up rows that no actor detail tells apart, instead of keeping the last', () => {
+    const fed = { type: 'federated_actor' as const, subject: null, provider: { type: 'azure' } };
+    const actors = [null, null, fed, fed];
+    const rows = mergeUsageAndCost(
+      actors.map((actor) => ({ ...usage[0], group: { ...g, actor } })),
+      actors.map((actor) => ({ ...cost[0], group: { ...g, actor } })),
+      { family: 'claude_enterprise', dataRefreshedAt: null },
+    );
+    expect(rows).toHaveLength(2);
+    for (const r of rows) {
+      expect(r).toMatchObject({ input_tokens: 200, output_tokens: 100, cache_read_tokens: 20, cache_write_tokens: 10, requests: 8,
+        consumed_quantity: '300', reported_cost: '2.5', list_cost: '3' });
+    }
+  });
+
+  it('leaves a combined amount unknown when a part is unreadable or in another currency', () => {
+    const none = { ...g, actor: null };
+    for (const other of [{ amount: 'n/a', currency: 'USD' }, { amount: '1', currency: 'EUR' }]) {
+      const [row] = mergeUsageAndCost([], [{ ...cost[0], group: none }, { ...cost[0], group: none, cost: other }], { family: 'claude_enterprise', dataRefreshedAt: null });
+      expect(row).toMatchObject({ reported_cost: null, list_cost: null });
+    }
+  });
+
   it('ignores cost_type fan-out rows so cost is never counted twice', () => {
     const fanout: CostRow = { ...cost[0], group: { ...g, cost_type: 'tokens' } };
     const rows = mergeUsageAndCost(usage, [cost[0], fanout], { family: 'claude_enterprise', dataRefreshedAt: null });
@@ -377,6 +400,29 @@ describe('probe and sync against the mock', () => {
     expect(r.activity.find((a) => a.actor_email === 'bob@acme.test')?.attrs.claude_code).toMatchObject({ commits: 2, lines_added: 180 });
     expect(r.summaries).toHaveLength(31);
     expect(r.warnings.join(' ')).toMatch(/Seat fees come from invoices/);
+  });
+
+  it('counts messages sent with Chat and Cowork unified, on top of chat and Cowork', () => {
+    const [r] = activityRows('2026-12-20', [{ user: { id: 'user_1', email_address: 'a@acme.test' }, chat_metrics: { message_count: 2 }, cowork_metrics: { message_count: 1 },
+      chat_cowork_unified_metrics: { chat: { message_count: 30 }, sessions: { message_count: 12 } } }]);
+    expect(r.messages).toBe(45);
+    const [none] = activityRows('2026-12-20', [{ user: { id: 'user_1', email_address: 'a@acme.test' }, chat_metrics: { message_count: 2 }, chat_cowork_unified_metrics: null }]);
+    expect(none.messages).toBe(2);
+  });
+
+  it('asks for summaries up to today at most, so a sync ending today keeps them', async () => {
+    const run = async (start: string) => {
+      const { impl, calls } = mockFetch();
+      const r = await syncRange(client(ENTERPRISE_KEY, impl), 'claude_enterprise', start, TODAY, TODAY);
+      return { r, asked: calls.filter((c) => c.url.includes('/summaries')), run: r.runs.find((x) => x.adapter === 'enterprise_summaries') };
+    };
+    const week = await run('2026-12-01');
+    expect(week.asked[0].url).toContain(`ending_date=${TODAY}`);
+    expect(week.run?.status).toBe('ok');
+    expect(week.r.summaries.length).toBeGreaterThan(0);
+    const only = await run(TODAY);
+    expect(only.asked).toHaveLength(0);
+    expect(only.run).toMatchObject({ status: 'skipped', error: null });
   });
 
   it('gives usage a new key once Anthropic assigns its product, with the same money and tokens', async () => {

@@ -1,6 +1,6 @@
 # Anthropic ingestion: Claude Console and Claude Enterprise
 
-**Status:** built 2026-12-06 on top of S3 (file-first pilot). **API docs checked:** 2026-12-06.
+**Status:** built 2026-12-06 on top of S3 (file-first pilot). **API docs checked:** 2026-12-06; users, summaries and workspaces again 2026-12-26.
 
 ## What it pulls
 
@@ -15,8 +15,8 @@
 |---|---|---|
 | `/v1/organizations/analytics/usage` | Tokens and requests | Beta header `analytics-usage-cost-2026-08-24` |
 | `/v1/organizations/analytics/cost` | Reported cost | Same beta header. Amounts are cent strings with 6 dp: `"41280.000000"` is $412.80 |
-| `/v1/organizations/analytics/users` | Enterprise per-user activity | One day per call, about a 1-day lag |
-| `/v1/organizations/analytics/summaries` | Enterprise seats and active users | Its presence is how Peek tells Enterprise from Console |
+| `/v1/organizations/analytics/users` | Enterprise per-user activity | One day per call, about a 1-day lag. Messages are chat + Cowork + both parts of `chat_cowork_unified_metrics` (`chat` and `sessions`) |
+| `/v1/organizations/analytics/summaries` | Enterprise seats and active users | Its presence is how Peek tells Enterprise from Console. `ending_date` is exclusive and at most today, so today itself is skipped |
 | `/v1/organizations/me` | Organization name | Console only |
 
 Every request sends `anthropic-version: 2026-10-21`.
@@ -41,7 +41,7 @@ Windows are at most 31 days. Ranges start no earlier than 2026-01-01 and no more
 - **Two checks run on every sync**, and their results are stored in `reconciliation_check` (append-only), with up to 50 example mismatches:
   - `cost_type_vs_combined`: the cost components of each primary group add up, **exactly** (integer micro-cents, no floating point), to the combined cost of that group, for both `amount` and `list_amount`. The API reference does not say they do. **If any group differs, that window's cost is not loaded**: the `analytics_cost` run is marked failed (`reconciliation_mismatch`) and the sync shows a warning. If the combined pull fails, the cost is not loaded either (`unverified`).
   - `actor_vs_primary`: the actor pull adds up to the primary pull on the dimensions both have (day, model, product, workspace, API key), for 7 usage measures and the combined amount. A mismatch is a warning only. Actor rows are never money either way.
-- **Actor attribution is stored apart** in `actor_attribution`: who used which model and product, with the tokens and the amount the actor-grouped pull reported. It is never summed into spend and never a reconciliation cell. Its rows are revised like facts.
+- **Actor attribution is stored apart** in `actor_attribution`: who used which model and product, with the tokens and the amount the actor-grouped pull reported. It is never summed into spend and never a reconciliation cell. Its rows are revised like facts. Rows of one group that nothing tells apart (no actor, or a federated workload with no subject) are added up into one.
 - **Seat fees are split by the actor pull** (assignment `assign-v0.2`). Since the primary pull has no actor, a Claude Enterprise seat fee is split by each person's input + output tokens from `actor_attribution` (`seat_usage_basis()`). For any provider account and day the actor pull covered, the primary rows are left out of the basis so tokens are not counted twice. Days it did not cover keep the primary tokens, which have no person and stay unassigned. Spend exports and ChatGPT usage still come from `consumption`. The attribution only weights the split; the money is still the invoice line.
 - **Moving from mapping version 2.** Version 2 rows were keyed by actor, version 3 rows by tier, so their keys never match. When a version 3 pull loads usage or cost for an account and day, the current version 2 rows of that day are superseded, so the day is never counted twice. A day whose pull failed, or whose cost was withheld, keeps its version 2 rows.
 - A batch in the version 2 shape (cost inside `consumption` rows) is refused.

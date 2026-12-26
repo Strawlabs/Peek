@@ -61,7 +61,11 @@ export interface UserActivityRow {
   user: { id: string; email_address: string } | null;
   chat_metrics?: { message_count?: number | null; distinct_conversation_count?: number | null } | null;
   cowork_metrics?: { message_count?: number | null; distinct_session_count?: number | null } | null;
-  chat_cowork_unified_metrics?: { message_count?: number | null } | null;
+  /** Activity while Chat and Cowork are unified. Separate from chat_metrics and cowork_metrics, never a copy of them. */
+  chat_cowork_unified_metrics?: {
+    chat?: { message_count?: number | null } | null;
+    sessions?: { message_count?: number | null } | null;
+  } | null;
   claude_code_metrics?: {
     core_metrics?: {
       commit_count?: number | null;
@@ -205,21 +209,57 @@ export interface MergeOptions {
   dataRefreshedAt: string | null;
 }
 
+/** Adds two measures; one that was not reported adds nothing, and two unreported stay null. */
+const plus = (a: number | null | undefined, b: number | null | undefined): number | null => {
+  const x = num(a); const y = num(b);
+  return x === null ? y : y === null ? x : x + y;
+};
+
+function addUsage(a: UsageRow, b: UsageRow): UsageRow {
+  const x = a.usage; const y = b.usage;
+  return { ...a, usage: {
+    uncached_input_tokens: plus(x.uncached_input_tokens, y.uncached_input_tokens),
+    output_tokens: plus(x.output_tokens, y.output_tokens),
+    cache_read_input_tokens: plus(x.cache_read_input_tokens, y.cache_read_input_tokens),
+    cache_creation: x.cache_creation || y.cache_creation ? {
+      ephemeral_5m_input_tokens: plus(x.cache_creation?.ephemeral_5m_input_tokens, y.cache_creation?.ephemeral_5m_input_tokens),
+      ephemeral_1h_input_tokens: plus(x.cache_creation?.ephemeral_1h_input_tokens, y.cache_creation?.ephemeral_1h_input_tokens),
+    } : null,
+    requests: plus(x.requests, y.requests),
+    server_tool_use: { web_search_requests: plus(x.server_tool_use?.web_search_requests, y.server_tool_use?.web_search_requests) },
+    total_tokens: plus(x.total_tokens, y.total_tokens),
+  } };
+}
+
+function addCost(a: CostRow, b: CostRow): CostRow {
+  const sum = (x: string | null | undefined, y: string | null | undefined) => {
+    const p = centsToMicro(x); const q = centsToMicro(y);
+    return p === null || q === null ? null : microToCents(p + q);
+  };
+  // A total is known only when both parts are, in one currency. Attribution is
+  // supplementary, so an unknown total ('' reads as null) never stops the sync.
+  const amount = (a.cost.currency ?? 'USD') === (b.cost.currency ?? 'USD') ? sum(a.cost.amount, b.cost.amount) ?? '' : '';
+  return { ...a, cost: { ...a.cost, amount, list_amount: sum(a.cost.list_amount, b.cost.list_amount), requests: plus(a.cost.requests, b.cost.requests) } };
+}
+
 /**
  * Merges the actor pull's daily usage and combined cost into one attribution row
- * per day and group. Supplementary data: never loaded as money.
+ * per day and group. Supplementary data: never loaded as money. Rows that can't
+ * be told apart (no actor, or a federated workload with no subject) are added up.
  */
 export function mergeUsageAndCost(usage: UsageRow[], cost: CostRow[], opts: MergeOptions): ConsumptionRow[] {
   const byKey = new Map<string, { u?: UsageRow; c?: CostRow }>();
   for (const u of usage) {
     const k = groupKey(u.starting_at, u.group);
-    byKey.set(k, { ...byKey.get(k), u });
+    const cur = byKey.get(k);
+    byKey.set(k, { ...cur, u: cur?.u ? addUsage(cur.u, u) : u });
   }
   for (const c of cost) {
     // Without cost_type grouping each group has one combined cost row.
     if (c.group.cost_type) continue;
     const k = groupKey(c.starting_at, c.group);
-    byKey.set(k, { ...byKey.get(k), c });
+    const cur = byKey.get(k);
+    byKey.set(k, { ...cur, c: cur?.c ? addCost(cur.c, c) : c });
   }
 
   const watermark = opts.dataRefreshedAt ? Date.parse(opts.dataRefreshedAt) : null;
@@ -287,8 +327,9 @@ export function activityRows(date: string, rows: UserActivityRow[]): Consumption
     const email = r.user.email_address?.trim().toLowerCase() || null;
     const chat = num(r.chat_metrics?.message_count);
     const cowork = num(r.cowork_metrics?.message_count);
-    const unified = num(r.chat_cowork_unified_metrics?.message_count);
-    const reported = [chat, cowork, unified].filter((v): v is number => v !== null);
+    const unifiedChat = num(r.chat_cowork_unified_metrics?.chat?.message_count);
+    const unifiedSessions = num(r.chat_cowork_unified_metrics?.sessions?.message_count);
+    const reported = [chat, cowork, unifiedChat, unifiedSessions].filter((v): v is number => v !== null);
     const core = r.claude_code_metrics?.core_metrics;
     let accepted = 0;
     let rejected = 0;

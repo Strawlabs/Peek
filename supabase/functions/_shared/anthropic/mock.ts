@@ -236,6 +236,7 @@ function activitiesForDay(day: string): Array<Record<string, unknown>> {
 
 // Claude Console Admin API listings. The search key is the one with usage;
 // the batch key has none yet (a suggestion before usage), the old key expired.
+const DEFAULT_WORKSPACE = { type: 'workspace', id: 'wrkspc_01DEFAULT', name: 'Default', created_at: '2026-01-01T00:00:00Z', archived_at: null, display_color: '#999999' };
 const MOCK_WORKSPACES = [
   { type: 'workspace', id: 'wrkspc_01PLATFORM', name: 'Platform', created_at: '2026-01-05T00:00:00Z', archived_at: null, display_color: '#6C5BB9' },
   { type: 'workspace', id: 'wrkspc_01RESEARCH', name: 'Research', created_at: '2026-03-01T00:00:00Z', archived_at: null, display_color: '#3A7D5C' },
@@ -326,7 +327,8 @@ export function handleMockRequest(urlText: string, headers: Record<string, strin
     if (family !== 'console') return error(403, 'permission_error', 'This key cannot manage the organization');
     const lim = Math.min(Math.max(Number(q.limit ?? 20) || 20, 1), 1000);
     if (path.endsWith('/workspaces')) {
-      const rows = MOCK_WORKSPACES.filter((w) => q.include_archived === 'true' || !w.archived_at);
+      const all = q.include_default === 'true' ? [DEFAULT_WORKSPACE, ...MOCK_WORKSPACES] : MOCK_WORKSPACES;
+      const rows = all.filter((w) => q.include_archived === 'true' || !w.archived_at);
       return paginateById(rows, lim, q.after_id as string | undefined);
     }
     return paginateById(mockApiKeys(now), lim, q.after_id as string | undefined);
@@ -385,6 +387,9 @@ export function handleMockRequest(urlText: string, headers: Record<string, strin
             user: { type: 'user', id: a.user_id, email_address: a.email_address },
             chat_metrics: { message_count: code ? 0 : r.requests, distinct_conversation_count: code ? 0 : 3 },
             cowork_metrics: { message_count: 0, distinct_session_count: 0 },
+            // Dave has Chat and Cowork unified: his messages are split between the two parts.
+            ...(a.user_id === 'user_01DAVE' ? { chat_metrics: { message_count: 0, distinct_conversation_count: 0 },
+              chat_cowork_unified_metrics: { chat: { message_count: 1, distinct_conversation_count: 1 }, sessions: { message_count: 1, distinct_session_count: 1 } } } : {}),
             claude_code_metrics: {
               core_metrics: { commit_count: code ? 2 : 0, pull_request_count: code ? 1 : 0, distinct_session_count: code ? 2 : 0, lines_of_code: { added_count: code ? 180 : 0, removed_count: code ? 40 : 0 } },
               tool_actions: { edit_tool: { accepted_count: code ? 12 : 0, rejected_count: code ? 1 : 0 } },
@@ -396,6 +401,8 @@ export function handleMockRequest(urlText: string, headers: Record<string, strin
     }
     const s = String(q.starting_date ?? '');
     const e = String(q.ending_date ?? '') || addDays(latest, 1);
+    if (e > today) return error(400, 'invalid_request_error', 'ending_date must be at most today');
+    if (s > latest) return error(400, 'invalid_request_error', `Data for ${s} is not available yet; the latest available day is ${latest}`);
     const out: unknown[] = [];
     for (let d = s; d && d < e && d <= latest; d = addDays(d, 1)) {
       const active = atomsForDay('enterprise', d).length;

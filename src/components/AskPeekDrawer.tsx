@@ -18,7 +18,7 @@ const MODEL_OPTIONS = [
   { providerId: 'gemini', providerName: 'Google Gemini (API)', model: 'gemini-1.5-flash', label: 'Gemini 1.5 Flash' },
   { providerId: 'gemini', providerName: 'Google Gemini (API)', model: 'gemini-1.5-pro', label: 'Gemini 1.5 Pro' },
   { providerId: 'openai', providerName: 'ChatGPT (OpenAI)', model: 'gpt-4o', label: 'ChatGPT (GPT-4o)' },
-  { providerId: 'openai', providerName: 'ChatGPT (OpenAI)', model: 'gpt-3.5-turbo', label: 'ChatGPT (GPT-3.5)' },
+  { providerId: 'openai', providerName: 'ChatGPT (OpenAI)', model: 'gpt-6-luna', label: 'ChatGPT (GPT-6 Luna)' },
   { providerId: 'local', providerName: 'Gemini Locally (Ollama/Local)', model: 'llama-3-local', label: 'Gemini Locally (Local Node)' },
 ];
 
