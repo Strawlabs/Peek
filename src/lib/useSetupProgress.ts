@@ -10,6 +10,7 @@ export interface SetupStep {
   hint: string;
   screen: string;
   done: boolean;
+  optional?: boolean;
 }
 
 const USAGE_KINDS = ['claude_team_spend_csv', 'chatgpt_workspace_users_csv', 'anthropic_analytics_api'];
@@ -43,18 +44,19 @@ export function useSetupProgress(orgId: string, refreshKey: unknown = 0) {
 
   const current = state && state.orgId === orgId ? state : null;
   const steps: SetupStep[] = [
-    // Day one first: usage and seats give an early (provisional / estimated) view;
-    // the invoice then replaces it and is the authority for money.
+    // Day one first: usage gives an early (provisional) view; the invoice then
+    // replaces it and is the authority for money. Seats matter only to customers
+    // who pay for subscriptions, so they never block the next step.
     { id: 'usage', label: 'Add usage', hint: 'Sync Anthropic for provisional spend from day one', screen: 'anthropic-connect', done: USAGE_KINDS.some((k) => current?.kinds.has(k)) },
-    { id: 'seats', label: 'Add seat inventory', hint: 'Who holds which seat, by team; can load before invoices', screen: 'pilot-import', done: !!current?.kinds.has('seat_inventory_csv') },
     { id: 'invoices', label: 'Upload invoices', hint: 'Replaces the early figures; the authority for money', screen: 'pilot-import', done: !!current?.kinds.has('generic_invoice_csv') },
+    { id: 'seats', label: 'Add subscription seats', hint: 'Only if you pay per seat: splits the fee by team and person', screen: 'pilot-import', done: !!current?.kinds.has('seat_inventory_csv'), optional: true },
     { id: 'verify', label: 'Verify spend', hint: 'Reconcile, attribute and measure cost per outcome', screen: 'pilot-report', done: !!current?.verified },
   ];
   return {
     loading: !current,
     steps,
-    next: steps.find((s) => !s.done) ?? null,
-    doneCount: steps.filter((s) => s.done).length,
+    next: steps.find((s) => !s.done && !s.optional) ?? null,
+    doneCount: steps.filter((s) => s.done && !s.optional).length,
     invoicePeriod: current?.invoicePeriod ?? null,
   };
 }

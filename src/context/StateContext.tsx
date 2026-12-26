@@ -2,7 +2,6 @@
 import React, { createContext, useContext, useState, useEffect, useCallback } from 'react';
 import type { User as SupabaseAuthUser } from '@supabase/supabase-js';
 import { supabase } from '../lib/supabase';
-import { generateDynamicRecommendations } from '../utils/aiRecommendationEngine';
 import { isMemberRole, memberRoleToUiRole, pickCurrentOrg, stripSecrets } from '../lib/security';
 import type { MemberRole } from '../lib/security';
 
@@ -65,17 +64,6 @@ export interface Policy {
 export interface Budget {
   limit: number;
   spent: number;
-}
-
-export interface Recommendation {
-  id: string;
-  title: string;
-  category: string;
-  suggestion: string;
-  savings: number;
-  confidence: number;
-  status: 'active' | 'applied' | 'dismissed';
-  evidence: string;
 }
 
 export interface Outcome {
@@ -254,7 +242,6 @@ interface StateContextType {
   setRequests: React.Dispatch<React.SetStateAction<TelemetryRequest[]>>;
   policies: Policy[];
   budgets: Record<string, Budget>;
-  recommendations: Recommendation[];
   outcomes: Outcome[];
   users: User[];
   notifications: Notification[];
@@ -270,8 +257,6 @@ interface StateContextType {
   updateBudgetLimit: (team: string, limit: number) => Promise<void>;
   togglePolicy: (id: string) => Promise<void>;
   addPolicy: (name: string, description: string, type: string, action: 'block' | 'flag') => Promise<void>;
-  applyRecommendation: (id: string) => Promise<void>;
-  dismissRecommendation: (id: string) => Promise<void>;
   toggleProvider: (id: string, apiKey?: string) => Promise<void>;
   refreshUsers: () => Promise<void>;
   deleteUser: (id: string) => Promise<{ success: boolean; error?: string }>;
@@ -284,7 +269,6 @@ interface StateContextType {
     prompt: string, provider: string, model: string,
     team: string, environment: string, workflow: string, customer: string
   ) => Promise<{ success: boolean; trace: string[]; cost: number; tokens: number; latency: number }>;
-  runRecommendationScan: () => void;
   authSession: SupabaseAuthUser | null;
   signOut: () => Promise<void>;
   updatePassword: (password: string) => Promise<{ success: boolean; error: string | null }>;
@@ -431,7 +415,6 @@ export const StateProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const [requests, setRequests] = useState<TelemetryRequest[]>([]);
   const [policies, setPolicies] = useState<Policy[]>([]);
   const [budgets, setBudgets] = useState<Record<string, Budget>>({});
-  const [recommendations, setRecommendations] = useState<Recommendation[]>([]);
   const [outcomes, setOutcomes] = useState<Outcome[]>([]);
   const [users, setUsers] = useState<User[]>([]);
   const [apiKeys, setApiKeys] = useState<VirtualKey[]>([]);
@@ -556,7 +539,7 @@ export const StateProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         // Not signed in, or no membership in this org yet: show nothing rather
         // than another tenant's data or seeded fallbacks.
         setProviders([]); setRequests([]); setPolicies([]); setBudgets({});
-        setRecommendations([]); setOutcomes([]); setUsers([]); setApiKeys([]);
+        setOutcomes([]); setUsers([]); setApiKeys([]);
         setLoading(false);
         return;
       }
@@ -569,7 +552,6 @@ export const StateProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           { data: rData,   error: rErr   },
           { data: polData, error: polErr },
           { data: bData,   error: bErr   },
-          { data: recData, error: recErr },
           { data: oData,   error: oErr   },
           { data: uData,   error: uErr   },
           { data: kData,   error: kErr   }
@@ -578,7 +560,6 @@ export const StateProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           supabase.from('requests').select('*').order('timestamp', { ascending: true }),
           supabase.from('policies').select('*'),
           supabase.from('budgets').select('*'),
-          supabase.from('recommendations').select('*'),
           supabase.from('outcomes').select('*'),
           supabase.from('users').select('*'),
           supabase.from('api_keys').select('*')
@@ -588,7 +569,6 @@ export const StateProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         if (polErr) console.warn('policies fetch warning:', polErr.message);
         if (bErr) console.warn('budgets fetch warning:', bErr.message);
         if (rErr) console.warn('requests fetch warning:', rErr.message);
-        if (recErr) console.warn('recommendations fetch warning:', recErr.message);
         if (oErr) console.warn('outcomes fetch warning:', oErr.message);
         if (uErr) console.warn('users fetch warning:', uErr.message);
         if (kErr) console.warn('api_keys fetch warning:', kErr.message);
@@ -611,7 +591,6 @@ export const StateProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         });
         setBudgets(liveBudgets);
 
-        const liveRecs: Recommendation[] = forCurrentOrg(recData) as Recommendation[];
         setOutcomes(forCurrentOrg(oData).map(o => mapOutcome(o as Record<string, unknown>)));
         setUsers(forCurrentOrg(uData) as User[]);
 
@@ -624,16 +603,6 @@ export const StateProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
         const liveRequests = (forCurrentOrg(rData) as TelemetryRequest[]).sort((a, b) => a.timestamp - b.timestamp);
         setRequests(liveRequests);
-
-        // ── Dynamically generate AI recommendations based on live telemetry ──
-        const dynamicRecs = generateDynamicRecommendations(
-          liveRequests,
-          livePolicies,
-          liveBudgets,
-          liveProviders,
-          liveRecs
-        );
-        setRecommendations(dynamicRecs);
 
       } catch (err) {
         const msg = err instanceof Error ? err.message : 'Unknown database error';
@@ -694,20 +663,6 @@ export const StateProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       })
       .subscribe();
 
-    // Recommendations — UPDATE
-    const recsCh = supabase
-      .channel('rt-recommendations')
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'recommendations' }, (payload) => {
-        if (payload.eventType === 'UPDATE') {
-          const r = payload.new as Recommendation;
-          setRecommendations(prev => prev.map(x => x.id === r.id ? r : x));
-        } else if (payload.eventType === 'INSERT') {
-          const r = payload.new as Recommendation;
-          setRecommendations(prev => prev.some(x => x.id === r.id) ? prev : [...prev, r]);
-        }
-      })
-      .subscribe();
-
     // Users — full CRUD
     const usersCh = supabase
       .channel('rt-users')
@@ -756,7 +711,6 @@ export const StateProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       supabase.removeChannel(budgetsCh);
       supabase.removeChannel(policiesCh);
       supabase.removeChannel(providersCh);
-      supabase.removeChannel(recsCh);
       supabase.removeChannel(usersCh);
       supabase.removeChannel(keysCh);
       supabase.removeChannel(outcomesCh);
@@ -844,26 +798,6 @@ export const StateProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     if (error) {
       console.error('addPolicy failed:', error.message);
       setPolicies(prev => prev.filter(p => p.id !== newPolicy.id)); // rollback
-    }
-  };
-
-  const applyRecommendation = async (id: string) => {
-    const prev = recommendations.find(r => r.id === id);
-    setRecommendations(prev => prev.map(r => r.id === id ? { ...r, status: 'applied' as const } : r));
-    const { error } = await supabase.from('recommendations').update({ status: 'applied' }).eq('org_id', currentOrgId).eq('id', id);
-    if (error) {
-      console.error('applyRecommendation failed:', error.message);
-      if (prev) setRecommendations(recs => recs.map(r => r.id === id ? prev : r));
-    }
-  };
-
-  const dismissRecommendation = async (id: string) => {
-    const prev = recommendations.find(r => r.id === id);
-    setRecommendations(recs => recs.map(r => r.id === id ? { ...r, status: 'dismissed' as const } : r));
-    const { error } = await supabase.from('recommendations').update({ status: 'dismissed' }).eq('org_id', currentOrgId).eq('id', id);
-    if (error) {
-      console.error('dismissRecommendation failed:', error.message);
-      if (prev) setRecommendations(recs => recs.map(r => r.id === id ? prev : r));
     }
   };
 
@@ -1122,7 +1056,6 @@ export const StateProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     // Optimistic update — keep in local state AND local storage so it NEVER disappears
     setRequests(prev => {
       const updated = [...prev, newRequest];
-      setRecommendations(prevRecs => generateDynamicRecommendations(updated, policies, budgets, providers, prevRecs));
       return updated;
     });
 
@@ -1221,22 +1154,18 @@ export const StateProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       });
     });
 
-  const runRecommendationScan = () => {
-    setRecommendations(prev => generateDynamicRecommendations(requests, policies, budgets, providers, prev));
-  };
-
   return (
     <StateContext.Provider value={{
       organizations, currentOrganization, switchOrganization, createOrganization, updateOrganization,
       connectedModels, connectProviderWithCredentials, sendPasswordResetEmail,
-      providers, requests, setRequests, policies, budgets, recommendations, outcomes, users, notifications, apiKeys,
+      providers, requests, setRequests, policies, budgets, outcomes, users, notifications, apiKeys,
       channels, enterpriseIntegrations, loading, error, currentUserRole, currentMemberRole,
       updateBudgetLimit, togglePolicy, addPolicy,
-      applyRecommendation, dismissRecommendation, toggleProvider,
+      toggleProvider,
       refreshUsers, deleteUser, updateUserRole, activateUser,
       generateVirtualKey, revokeVirtualKey,
       sendTestNotification, updateChannelConfig, updateEnterpriseIntegration,
-      routeGatewayRequest, runRecommendationScan,
+      routeGatewayRequest,
       authSession, signOut, updatePassword
     }}>
       {children}

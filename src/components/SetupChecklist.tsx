@@ -4,7 +4,7 @@ import type { SetupStep } from '../lib/useSetupProgress';
 import { btn } from './ui/styles';
 
 // Guides a workspace from empty to its first verified period:
-// invoices → seats → usage → verify. "card" on the Overview, "bar" on the data pages.
+// usage → invoices → verify, with seats optional. "card" on the Overview, "bar" on the data pages.
 
 export const SetupChecklist: React.FC<{
   steps: SetupStep[];
@@ -22,9 +22,9 @@ export const SetupChecklist: React.FC<{
       <section aria-labelledby="setup-heading" className="rounded-xl border border-outline-variant bg-surface-container p-5">
         <div className="flex flex-col gap-1 sm:flex-row sm:items-baseline sm:justify-between">
           <h2 id="setup-heading" className="text-headline-sm font-semibold text-on-surface">Set up spend verification</h2>
-          <span className="num text-label-md text-on-surface-variant">{doneCount} of {steps.length} done</span>
+          <span className="num text-label-md text-on-surface-variant">{doneCount} of {steps.filter((s) => !s.optional).length} done</span>
         </div>
-        <p className="text-body-sm text-on-surface-variant">Four steps to your first period reconciled to invoices and attributed to teams.</p>
+        <p className="text-body-sm text-on-surface-variant">Three steps to your first month checked against invoices. Add seats if you pay for subscriptions.</p>
         <ol className="mt-4 grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-4">
           {steps.map((s, i) => {
             const isNext = s === next;
@@ -37,7 +37,7 @@ export const SetupChecklist: React.FC<{
                 >
                   <StepDot index={i} done={s.done} active={isNext} />
                   <span className="min-w-0">
-                    <span className={`block text-label-md font-medium ${s.done ? 'text-on-surface-variant' : 'text-on-surface'}`}>{s.label}</span>
+                    <span className={`block text-label-md font-medium ${s.done ? 'text-on-surface-variant' : 'text-on-surface'}`}>{s.label}{s.optional && ' (optional)'}</span>
                     <span className="block text-body-sm text-on-surface-variant">{s.done ? 'Done' : s.hint}</span>
                   </span>
                 </button>
@@ -62,7 +62,7 @@ export const SetupChecklist: React.FC<{
             {i > 0 && <span aria-hidden className={`mx-1 h-px w-5 ${steps[i - 1].done ? 'bg-positive' : 'bg-outline-variant'}`} />}
             <span aria-current={s === next ? 'step' : undefined} className="flex items-center gap-2">
               <StepDot index={i} done={s.done} active={s === next} small />
-              <span className={`text-label-md ${s === next ? 'font-medium text-on-surface' : 'text-on-surface-variant'}`}>{s.label}</span>
+              <span className={`text-label-md ${s === next ? 'font-medium text-on-surface' : 'text-on-surface-variant'}`}>{s.label}{s.optional && ' (optional)'}</span>
               <span className="sr-only">{s.done ? '(done)' : s === next ? '(next)' : ''}</span>
             </span>
           </li>

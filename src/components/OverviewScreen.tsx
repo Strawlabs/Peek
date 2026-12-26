@@ -12,6 +12,8 @@ import { EmptyState, LoadingRows, Meter, Metric, PageHeader, Panel, ShareBar, St
 import { btn, table } from './ui/styles';
 import { SetupChecklist } from './SetupChecklist';
 import { useSetupProgress } from '../lib/useSetupProgress';
+import { defaultPeriod } from '../lib/finopsReport';
+import { FINDING_TEXT, savingFindings, type Finding, type Savings } from '../lib/savings';
 
 interface OverviewScreenProps {
   setScreen: (screen: string) => void;
@@ -42,7 +44,7 @@ type Range = typeof RANGES[number]['id'];
 const DAY = 24 * 60 * 60 * 1000;
 
 export const OverviewScreen: React.FC<OverviewScreenProps> = ({ setScreen }) => {
-  const { requests, policies, recommendations, currentOrganization, currentMemberRole } = useAppState();
+  const { requests, policies, currentOrganization, currentMemberRole } = useAppState();
   const orgId = currentOrganization.id;
   const [toast, setToast] = React.useState<{ message: string; type: 'success' | 'info' } | null>(null);
   const [timeRange, setTimeRange] = React.useState<Range>('30d');
@@ -69,6 +71,21 @@ export const OverviewScreen: React.FC<OverviewScreenProps> = ({ setScreen }) => 
     return () => { live = false; };
   }, [orgId]);
   const snapshot = latest?.orgId === orgId ? latest.snapshot : undefined;
+
+  // The largest saving found in the last whole month; the findings overlap, so they are never added up.
+  const [saving, setSaving] = React.useState<{ orgId: string; top: Finding | null; currency: string } | null>(null);
+  React.useEffect(() => {
+    let live = true;
+    if (orgId) {
+      const p = defaultPeriod(new Date().toISOString().slice(0, 10));
+      void supabase.rpc('finops_savings', { p_org_id: orgId, p_from: p.from, p_to: p.to }).then(({ data }) => {
+        const s = data as Savings | null;
+        if (live) setSaving({ orgId, top: savingFindings(s)[0] ?? null, currency: s?.currency ?? 'USD' });
+      });
+    }
+    return () => { live = false; };
+  }, [orgId]);
+  const topSaving = saving?.orgId === orgId ? saving.top : null;
   const isAdmin = canAdminister(currentMemberRole);
   const setup = useSetupProgress(orgId);
 
@@ -83,7 +100,6 @@ export const OverviewScreen: React.FC<OverviewScreenProps> = ({ setScreen }) => 
   const totalRequests = filteredRequests.length;
   const totalCost = filteredRequests.reduce((sum, r) => sum + r.cost, 0);
   const activePolicies = policies.filter(p => p.active).length;
-  const activeRecsCount = recommendations.filter(r => r.status === 'active').length;
 
   const averageLatency = totalRequests > 0
     ? filteredRequests.reduce((sum, r) => sum + r.latency, 0) / totalRequests
@@ -160,6 +176,15 @@ export const OverviewScreen: React.FC<OverviewScreenProps> = ({ setScreen }) => 
 
       {!(isAdmin && snapshot === null) && <ReconciledSpend snapshot={snapshot} canImport={isAdmin} setScreen={setScreen} />}
 
+      {topSaving && (
+        <Panel title="Largest saving found" description="In last month's Claude API spend"
+          actions={<button onClick={() => setScreen('intelligence')} className={`${btn.ghost} h-8 text-primary`}>View savings <ArrowRight aria-hidden className="size-4" /></button>}>
+          <p className="text-body-md text-on-surface">
+            <span className="num font-semibold">Up to {formatMoney(topSaving.max_saving ?? 0, saving?.currency ?? 'USD')}</span>: {FINDING_TEXT[topSaving.rule].title.toLowerCase()}.
+          </p>
+        </Panel>
+      )}
+
       {requests.length === 0 ? (
         <p className="flex items-center gap-2 text-body-sm text-on-surface-variant">
           <Radio aria-hidden className="size-4 shrink-0" />
@@ -188,7 +213,7 @@ export const OverviewScreen: React.FC<OverviewScreenProps> = ({ setScreen }) => 
           </div>
         </div>
 
-        <div className="grid grid-cols-1 divide-y divide-outline-variant rounded-xl border border-outline-variant bg-surface-container sm:grid-cols-2 sm:divide-y-0 lg:grid-cols-4 lg:divide-x">
+        <div className="grid grid-cols-1 divide-y divide-outline-variant rounded-xl border border-outline-variant bg-surface-container sm:grid-cols-2 sm:divide-y-0 lg:grid-cols-3 lg:divide-x">
           <MetricCell onClick={() => setScreen('spend')} cta="Analyze spend">
             <Metric label="Spend" value={`$${totalCost.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 4 })}`} spark={totalRequests ? daily.cost : undefined} />
           </MetricCell>
@@ -197,9 +222,6 @@ export const OverviewScreen: React.FC<OverviewScreenProps> = ({ setScreen }) => 
           </MetricCell>
           <MetricCell onClick={() => setScreen('governance')} cta="Manage rules">
             <Metric label="Active policies" value={<>{activePolicies}<span className="text-on-surface-variant font-normal"> / {policies.length}</span></>} />
-          </MetricCell>
-          <MetricCell onClick={() => setScreen('intelligence')} cta="Optimize now">
-            <Metric label="Open recommendations" value={activeRecsCount.toLocaleString()} />
           </MetricCell>
         </div>
 

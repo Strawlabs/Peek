@@ -13,7 +13,7 @@ import { btn, table } from './ui/styles';
 
 const SOURCES = [
   { kind: 'generic_invoice_csv', label: 'Invoices', hint: 'The authority for money. Usage exports need it first; seat lists do not.', optional: false },
-  { kind: 'seat_inventory_csv', label: 'Seat inventory', hint: 'People, teams and who holds which seat (CSV or XLSX). Can load before invoices for estimated seats.', optional: false },
+  { kind: 'seat_inventory_csv', label: 'Subscription seats', hint: 'Only if you pay per seat: people, teams and who holds which seat (CSV or XLSX). Splits the fee; can load before invoices.', optional: true },
   { kind: 'claude_team_spend_csv', label: 'Claude Team spend', hint: 'Settings > Analytics > Export spend report.', optional: true },
   { kind: 'chatgpt_workspace_users_csv', label: 'ChatGPT workspace users', hint: 'Admin console > Usage > Export, daily cadence.', optional: true },
 ] as const;
@@ -126,7 +126,7 @@ export const PilotImportScreen: React.FC<{ setScreen: (screen: string) => void }
       <PageHeader
         eyebrow="Data sources"
         title="Upload files"
-        description="Start with your AI invoices, then the seat inventory, then usage exports. Every file is checked against a versioned schema and kept as evidence."
+        description="Start with your AI invoices. Add seats if you pay for subscriptions, and usage exports if you have them. Every file is checked against a versioned schema and kept as evidence."
       />
 
       {!setup.loading && <SetupChecklist {...setup} setScreen={setScreen} currentScreen="pilot-import" />}
@@ -141,8 +141,8 @@ export const PilotImportScreen: React.FC<{ setScreen: (screen: string) => void }
                 <React.Fragment key={s.kind}>
                 {s.optional && !SOURCES[i - 1]?.optional && (
                   <li className="px-3 pb-1 pt-3 text-label-sm text-on-surface-variant">
-                    <span className="font-medium text-on-surface">Usage exports, optional.</span>{' '}
-                    Connecting Anthropic syncs Claude usage instead.
+                    <span className="font-medium text-on-surface">Optional files.</span>{' '}
+                    Connecting Anthropic syncs Claude usage without an export.
                   </li>
                 )}
                 <li>
@@ -270,7 +270,7 @@ export const PilotImportScreen: React.FC<{ setScreen: (screen: string) => void }
         </Panel>
 
         <Panel className="lg:col-span-2" title="Unmatched identities"
-          description="Users in provider exports that no person in the seat inventory matches by email. Their share of seat fees stays unattributed.">
+          description="Users in provider exports that no person in the seat list matches by email. Their share of seat fees stays unattributed.">
           {unmatched.length === 0 ? (
             <EmptyState compact icon={UserCheck} title="Every identity is matched" />
           ) : (

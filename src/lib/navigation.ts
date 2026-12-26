@@ -1,6 +1,6 @@
 import type { LucideIcon } from 'lucide-react';
 import {
-  LayoutDashboard, FileCheck2, Gauge, Upload, Plug, Link2, ChartColumn, Coins, Sparkles, FileText,
+  LayoutDashboard, FileCheck2, Gauge, Upload, Plug, Link2, ChartColumn, Coins, PiggyBank, FileText,
   ShieldCheck, Scale, FileBarChart2, Boxes, Puzzle, SquareTerminal, Users, Building2, Settings,
 } from 'lucide-react';
 import { canAdminister, type MemberRole } from './security';
@@ -42,7 +42,7 @@ export function getNavGroups(userRole: string, memberRole: MemberRole | null | u
       id: 'analyze', label: 'Analyze', items: [
         { id: 'spend', name: 'Spend analytics', icon: ChartColumn, keywords: 'ai spend cost' },
         { id: 'tba', name: 'Token benefit', icon: Coins, keywords: 'token benefit analysis roi' },
-        { id: 'intelligence', name: 'Intelligence', icon: Sparkles, keywords: 'recommendations insights' },
+        { id: 'intelligence', name: 'Savings', icon: PiggyBank, keywords: 'savings optimization recommendations batch caching cheaper model unowned intelligence' },
         { id: 'reports', name: 'Reports', icon: FileText, keywords: 'reports center export email' },
       ],
     },
