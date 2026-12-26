@@ -19,7 +19,7 @@ export function passwordProblem(password: string, email = ''): string | null {
 export function authErrorText(error: { code?: string; message?: string; status?: number }): string {
   switch (error.code) {
     case 'invalid_credentials': return 'That email and password do not match.';
-    case 'email_not_confirmed': return 'Confirm your email address first. Use the link we emailed you, or send a new one.';
+    case 'email_not_confirmed': return 'Confirm your email address first: "Forgot password?" sends you a link that does it.';
     case 'weak_password': return `Choose a stronger password, with at least ${MIN_PASSWORD_LENGTH} characters.`;
     case 'same_password': return 'Choose a password that is different from your current one.';
     case 'reauthentication_needed': return 'You signed in more than a day ago. Use "Forgot password?" to get a new link.';

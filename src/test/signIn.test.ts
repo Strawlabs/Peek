@@ -10,6 +10,8 @@ const section = (name: string) => config.split(`\n[${name}]\n`)[1].split(/\n\[/)
 describe('server settings', () => {
   it('match the form and keep the protections on', () => {
     expect(section('auth')).toContain(`\nminimum_password_length = ${MIN_PASSWORD_LENGTH}\n`);
+    expect(section('auth')).toContain('\nenable_signup = false\n');
+    expect(section('auth.email')).toContain('\nenable_signup = true\n');
     expect(section('auth')).toContain('\nenable_anonymous_sign_ins = false\n');
     expect(section('auth.email')).toContain('\nenable_confirmations = true\n');
     expect(section('auth.sms')).toContain('\nenable_confirmations = true\n');

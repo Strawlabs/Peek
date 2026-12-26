@@ -65,7 +65,7 @@ Use the app's own login form:
 
 This account exists only in the local seed. Never create it on a hosted project.
 
-Any other account has to confirm its address first. Local emails (confirmations, invitations, resets) go to the test mailbox at http://127.0.0.1:54324, not to real inboxes. If sign-in behaves differently from `supabase/config.toml`, run `supabase stop` and `supabase start` once: settings load only at start, and the data is kept.
+There is no public sign-up: add anyone else by inviting them under Users & Permissions. Local emails (confirmations, invitations, resets) go to the test mailbox at http://127.0.0.1:54324, not to real inboxes. If sign-in behaves differently from `supabase/config.toml`, run `supabase stop` and `supabase start` once: settings load only at start, and the data is kept.
 
 ## 5. Upload the fixtures, invoices first
 Open **Data sources → Upload files**, pick each source type and upload, in this order (the page preselects the next missing one):
