@@ -5,6 +5,7 @@ import { supabase } from '../lib/supabase';
 import { isMemberRole, memberRoleToUiRole, pickCurrentOrg } from '../lib/security';
 import type { MemberRole } from '../lib/security';
 import { authErrorText } from '../lib/signIn';
+import { oneAtATime } from '../lib/oneAtATime';
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -165,12 +166,13 @@ export const StateProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     // First sign-in with no membership: create a personal workspace owned by this user.
     if (!memberErr && (data?.length ?? 0) === 0) {
       const display = (authUser.user_metadata?.name as string | undefined)?.trim() || authUser.email?.split('@')[0] || 'My';
-      const { error: createErr } = await supabase.rpc('create_organization', { p_name: `${display}'s workspace` });
-      if (createErr) {
-        console.warn('[Peek] create_organization failed:', createErr.message);
-      } else {
-        ({ data, error: memberErr } = await query());
-      }
+      await oneAtATime('peek-first-workspace', async () => {
+        ({ data, error: memberErr } = await query()); // another event may have just created it
+        if (memberErr || (data?.length ?? 0) > 0) return;
+        const { error: createErr } = await supabase.rpc('create_organization', { p_name: `${display}'s workspace` });
+        if (createErr) console.warn('[Peek] create_organization failed:', createErr.message);
+        else ({ data, error: memberErr } = await query());
+      });
     }
 
     if (memberErr) {
