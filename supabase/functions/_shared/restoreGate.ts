@@ -12,8 +12,12 @@
 //      satisfy the invariants the live system enforces on write (audit chain,
 //      invoices balance, assignments conserve, snapshot hashes, person
 //      totals; restore_parity in 20270113000000_restore_parity.sql);
-//   4. the gate passes only if no offboarded org exists, no identifier
-//      matches any tombstone and every org passes parity. Anything else,
+//   4. setup: permissions, row security and file rules match the migrations
+//      (restore_setup). A restore can lose these without losing a row;
+//   5. files the database lists but storage no longer has are reported.
+//      Database backups never contain them, so this does not fail the gate;
+//   6. the gate passes only if no offboarded org exists, no identifier
+//      matches any tombstone, every org passes parity and the setup is right. Anything else,
 //      including any error, fails the gate.
 import { replayLedger, type ErasureDb, type Ledger, type TombKey } from './erasure.ts';
 import type { Accounts, TenantDb, TenantFiles, TenantTombstone } from './offboarding.ts';
@@ -28,6 +32,7 @@ export interface RestoredDb {
   orgExists(orgId: string): Promise<boolean>;
   orgIds(): Promise<string[]>;
   parity(orgId: string): Promise<{ ok: boolean; checks: ParityCheck[] }>;
+  setup(): Promise<{ ok: boolean; problems: Record<string, string[]> }>;
 }
 
 export interface GateReport {
@@ -36,13 +41,18 @@ export interface GateReport {
   tenants: Array<{ org_id: string; tombstone_id: string; present_after_restore: boolean; removed: boolean; error?: string }>;
   persons: Array<{ org_id: string; tombstones: number; re_erased: number; clean: boolean; error?: string }>;
   parity: Array<{ org_id: string; ok: boolean; failed_checks: ParityCheck[]; error?: string }>;
+  setup: { ok: boolean; problems: Record<string, string[]>; error?: string };
+  files: { listed: number; missing: number; error?: string };
 }
 
 export async function runRestoreGate(deps: {
   index: LedgerIndex; restored: RestoredDb; files: TenantFiles; tenantDb: TenantDb; accounts: Accounts;
+  /** Files the restored database lists for these organizations, and how many can't be opened. */
+  storedFiles(orgIds: string[]): Promise<{ listed: number; missing: number }>;
   personLedger: Ledger; erasureDb: ErasureDb; key: TombKey; now?: () => Date;
 }): Promise<GateReport> {
-  const report: GateReport = { passed: false, checked_at: (deps.now ?? (() => new Date()))().toISOString(), tenants: [], persons: [], parity: [] };
+  const report: GateReport = { passed: false, checked_at: (deps.now ?? (() => new Date()))().toISOString(), tenants: [], persons: [], parity: [],
+    setup: { ok: false, problems: {} }, files: { listed: 0, missing: 0 } };
   const offboarded = new Set<string>();
 
   for (const t of await deps.index.tenantTombstones()) {
@@ -89,9 +99,21 @@ export async function runRestoreGate(deps: {
     }
   }
 
+  try {
+    report.setup = await deps.restored.setup();
+  } catch (e) {
+    report.setup.error = errorText(e);
+  }
+  try {
+    report.files = await deps.storedFiles(orgIds);
+  } catch (e) {
+    report.files.error = errorText(e);
+  }
+
   report.passed = report.tenants.every((t) => !t.error && (!t.present_after_restore || t.removed))
     && report.persons.every((p) => !p.error && p.clean)
-    && report.parity.every((p) => !p.error && p.ok);
+    && report.parity.every((p) => !p.error && p.ok)
+    && !report.setup.error && report.setup.ok;
   return report;
 }
 

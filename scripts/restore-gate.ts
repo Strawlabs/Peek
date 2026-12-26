@@ -16,7 +16,7 @@ import { writeFileSync } from 'node:fs';
 import { createClient } from '@supabase/supabase-js';
 import { localTombKey } from '../supabase/functions/_shared/erasure.ts';
 import {
-  storageLedger, storageLedgerIndex, storageTenantFiles, supabaseErasureDb, supabaseTenantDb,
+  storageLedger, storageLedgerIndex, storageTenantFiles, storedFiles, supabaseErasureDb, supabaseTenantDb,
 } from '../supabase/functions/_shared/erasurePorts.ts';
 import { runRestoreGate, type RestoredDb } from '../supabase/functions/_shared/restoreGate.ts';
 
@@ -52,12 +52,23 @@ async function main() {
     orgIds: async () => (await rpc<string[] | null>('restore_org_ids')) ?? [],
     orgExists: async (orgId) => (await restoredDb.orgIds()).includes(orgId),
     parity: (orgId) => rpc('restore_parity', { p_org_id: orgId }),
+    setup: () => rpc('restore_setup'),
   };
 
   const report = await runRestoreGate({
     index: storageLedgerIndex(ledgerHost, LEDGER_BUCKET),
     restored: restoredDb,
     files: storageTenantFiles(restored, LEDGER_BUCKET),
+    storedFiles: (orgIds) => storedFiles(restored, LEDGER_BUCKET, orgIds,
+      // Reads one byte. storage.exists() is no use here: it answers from the
+      // database, which lists files whose contents did not come back.
+      async (bucket, path) => {
+        const url = `${need('RESTORE_SUPABASE_URL')}/storage/v1/object/${bucket}/${path.split('/').map(encodeURIComponent).join('/')}`;
+        const key = need('RESTORE_SERVICE_ROLE_KEY');
+        const res = await fetch(url, { headers: { Authorization: `Bearer ${key}`, apikey: key, Range: 'bytes=0-0' } });
+        await res.body?.cancel();
+        return res.ok;
+      }),
     tenantDb: supabaseTenantDb(restored),
     accounts: { async delete(id) {
       const { error } = await restored.auth.admin.deleteUser(id);
@@ -67,6 +78,10 @@ async function main() {
     erasureDb: supabaseErasureDb(restored),
     key,
   });
+  for (const [name, items] of Object.entries(report.setup.problems)) console.log(`  setup ${name}: ${items.length} problem(s): ${items.slice(0, 5).join(', ')}${items.length > 5 ? ', …' : ''}`);
+  if (report.setup.error) console.log(`  setup: NOT CHECKED (${report.setup.error})`);
+  if (report.files.error) console.log(`  files: NOT CHECKED (${report.files.error})`);
+  else console.log(`  files: ${report.files.listed} listed, ${report.files.missing} MISSING${report.files.missing ? ' (copy them from the files backup)' : ''}`.replace('0 MISSING', 'none missing'));
   writeFileSync(reportPath, JSON.stringify(report, null, 2));
   console.log(`restore gate ${report.passed ? 'PASSED' : 'FAILED'} at ${report.checked_at}`);
   for (const t of report.tenants) {

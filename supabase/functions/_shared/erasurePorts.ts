@@ -111,6 +111,24 @@ export function storageTenantFiles(client: StorageAdmin, ledgerBucket: string): 
   };
 }
 
+/** Files listed for these organizations, and how many storage can no longer open. */
+export async function storedFiles(
+  client: StorageAdmin, ledgerBucket: string, orgIds: string[], opens: (bucket: string, path: string) => Promise<boolean>,
+): Promise<{ listed: number; missing: number }> {
+  const { data: buckets, error } = await client.storage.listBuckets();
+  if (error) throw new Error(`list buckets failed: ${error.message}`);
+  const files: Array<[string, string]> = [];
+  for (const b of (buckets ?? []).filter((x) => x.id !== ledgerBucket)) {
+    for (const org of orgIds) files.push(...(await listAll(client, b.id, safe(org))).map((p): [string, string] => [b.id, p]));
+  }
+  let missing = 0;
+  for (let i = 0; i < files.length; i += 10) {
+    const ok = await Promise.all(files.slice(i, i + 10).map(([b, p]) => opens(b, p).catch(() => false)));
+    missing += ok.filter((x) => !x).length;
+  }
+  return { listed: files.length, missing };
+}
+
 export function storageTenantLedger(client: StorageAdmin, bucket: string): TenantLedger {
   const put = async (path: string, value: unknown) => {
     const { error } = await client.storage.from(bucket).upload(path, new TextEncoder().encode(JSON.stringify(value)),
