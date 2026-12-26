@@ -11,6 +11,7 @@
 
 // @ts-ignore Deno resolves URL imports
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
+import { duplicateResult } from '../_shared/pilot/duplicate.ts';
 import { ADAPTERS, MAX_FILE_BYTES, parseUpload, type SourceKind } from '../_shared/pilot/index.ts';
 
 declare const Deno: {
@@ -82,7 +83,12 @@ Deno.serve(async (req: Request) => {
     const status = error.code === '42501' ? 403 : ['23514', '23505', '23503', 'P0001', '22023'].includes(error.code ?? '') ? 422 : 500;
     return json({ error: status === 500 ? 'Load failed' : error.message, file_name: file.name, row_count: batch.manifest.row_count, warnings: batch.warnings }, status);
   }
-  const result = data as { status: string };
+  const result = data as { status: string; raw_id?: string };
+  if (result.status === 'duplicate') {
+    const { data: loaded } = await supabase.from('raw_manifest')
+      .select('source_kind, schema_version, row_count').eq('org_id', orgId).eq('id', result.raw_id).maybeSingle();
+    return json(duplicateResult(loaded, file.name), 200);
+  }
   return json(
     {
       ...result,

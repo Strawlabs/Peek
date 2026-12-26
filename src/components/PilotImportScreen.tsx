@@ -25,6 +25,8 @@ interface ImportResult {
   file_name?: string;
   schema_version?: string;
   row_count?: number;
+  /** For a duplicate: the source type the file was loaded as. */
+  loaded_as?: string | null;
   errors?: Issue[];
   warnings?: Issue[];
   [key: string]: unknown;
@@ -116,6 +118,7 @@ export const PilotImportScreen: React.FC<{ setScreen: (screen: string) => void }
 
   const rowsWithErrors = new Set((result?.errors ?? []).filter((i) => i.row).map((i) => i.row)).size;
   const duplicate = result?.status === 'duplicate';
+  const loadedAs = duplicate ? SOURCES.find((s) => s.kind === result?.loaded_as)?.label : undefined;
   const accepted = result?.status === 'loaded' || duplicate;
   const selected = SOURCES.find((s) => s.kind === kind) ?? SOURCES[0];
   const loadedKinds = new Set(manifests.filter((m) => m.status === 'loaded').map((m) => m.source_kind));
@@ -211,7 +214,7 @@ export const PilotImportScreen: React.FC<{ setScreen: (screen: string) => void }
               {result.error && <InlineAlert tone="negative">{result.error}</InlineAlert>}
               {duplicate && (
                 <p className="text-body-sm text-on-surface-variant">
-                  This exact file was loaded before, so nothing was added. Changed data needs a new export.
+                  This exact file was loaded before{loadedAs ? ` as ${loadedAs}` : ''}, so nothing was added. Changed data needs a new export.
                 </p>
               )}
               <dl className="grid grid-cols-2 gap-x-6 gap-y-4 sm:grid-cols-4">
