@@ -324,7 +324,8 @@ const ReconciledSpend: React.FC<{ snapshot: LatestSnapshot | null | undefined; c
           <dl className="mt-6 grid grid-cols-2 gap-x-6 gap-y-4 border-t border-outline-variant pt-4">
             <div>
               <dt className="text-label-sm text-on-surface-variant">Unattributed</dt>
-              <dd className="num text-body-md font-semibold text-on-surface">{formatPct(r.unassigned.share)} <span className="font-normal text-on-surface-variant">of 20% limit</span></dd>
+              <dd className="num text-body-md font-semibold text-on-surface">{formatPct(r.unassigned.share)}</dd>
+              <dd className={`text-label-sm ${r.gate.unassigned_share_at_most_20pct ? 'text-on-surface-variant' : 'text-negative'}`}>{r.gate.unassigned_share_at_most_20pct ? 'Within the 20% limit' : 'Over the 20% limit'}</dd>
               <div className="mt-2"><Meter value={share} threshold={0.2} scaleMax={Math.max(0.4, share * 1.15)} tone={r.gate.unassigned_share_at_most_20pct ? 'positive' : 'negative'} label="Unattributed share against the 20% limit" /></div>
             </div>
             <div>

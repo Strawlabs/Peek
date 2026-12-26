@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { breakdownRows, defaultPeriod, headline, monthOptions, pendingReallocation, periodLabel, stepText, type FinopsReport } from '../lib/finopsReport';
+import { breakdownRows, defaultPeriod, headline, monthOptions, pendingReallocation, periodLabel, shownSteps, stepText, type FinopsReport } from '../lib/finopsReport';
 
 const base = (over: Partial<FinopsReport['summary']> = {}): FinopsReport => ({
   version: 'finops-v1', currency: 'USD', generated_at: '', alloc_epoch: 1,
@@ -63,11 +63,14 @@ describe('next steps', () => {
     expect(stepText({ rule: 'upload_invoice', amount: 1000, items: [{ month: '2026-11-01', vendor: 'Anthropic', amount: 1000, provider_account_id: 'p' }] }, base()).title)
       .toBe('Upload the invoice to reconcile November 2026 (Anthropic, $1,000.00 reported)');
   });
-  it('split, telemetry and the standing advice', () => {
+  it('split and the standing advice, which promise only what Peek does today', () => {
     expect(stepText({ rule: 'split_shared_key', amount: 150, items: [{ principal_id: 'k', label: 'K2', applications: 2, amount: 150 }] }, base()).title)
       .toBe('Split traffic on `K2` ($150.00, 2 applications): one key per application or agent');
-    expect(stepText({ rule: 'claude_code_telemetry', amount: 1600 }, base()).detail).toBe('$1,600.00 of Claude Code usage this period.');
-    expect(stepText({ rule: 'agent_keys', amount: null }, base()).detail).toBe('Peek attributes them as soon as Agent FinOps is enabled.');
+    expect(stepText({ rule: 'agent_keys', amount: null }, base()).title).toBe('Give each production agent its own API key');
+  });
+  it('leaves out the Claude Code telemetry step, in saved reports too', () => {
+    const steps = [{ rule: 'claude_code_telemetry' as const, amount: 1600 }, { rule: 'agent_keys' as const, amount: null }];
+    expect(shownSteps({ next_steps: steps }).map((s) => s.rule)).toEqual(['agent_keys']);
   });
 });
 

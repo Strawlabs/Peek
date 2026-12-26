@@ -5,7 +5,7 @@ import { supabase } from '../lib/supabase';
 import { formatDate, formatMoney, formatPct } from '../lib/format';
 import {
   DIMENSIONS, breakdownRows, defaultPeriod, headline, monthOptions, monthPeriod, pendingReallocation, periodLabel, rowLabel, snapshotIdFromSearch, snapshotIntegrity,
-  snapshotLink, snapshotReport, stepText, type Dimension, type Reallocation, type FinopsReport, type SnapshotListItem, type SnapshotView, type Step,
+  shownSteps, snapshotLink, snapshotReport, stepText, type Dimension, type Reallocation, type FinopsReport, type SnapshotListItem, type SnapshotView, type Step,
 } from '../lib/finopsReport';
 import { BarList, EmptyState, InlineAlert, LoadingRows, Meter, Metric, PageHeader, Panel, Sparkline, StatusBadge, type Tone } from './ui';
 import { btn, fieldLabel, input, table } from './ui/styles';
@@ -449,7 +449,7 @@ const NextSteps: React.FC<{ r: FinopsReport; setScreen: (s: string) => void }> =
   return (
     <Panel title="Next steps" description="Computed from the gaps above, each with the spend it would explain.">
       <ol className="space-y-3">
-        {r.next_steps.map((s, i) => {
+        {shownSteps(r).map((s, i) => {
           const t = stepText(s, r);
           const target = go[s.rule];
           return (

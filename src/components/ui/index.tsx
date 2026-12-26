@@ -96,7 +96,8 @@ export const Metric: React.FC<{
 }> = ({ label, value, detail, tone, spark, size = 'md', className = '' }) => (
   <div className={`min-w-0 ${className}`}>
     <div className="text-label-md text-on-surface-variant">{label}</div>
-    <div className="mt-1 flex items-end justify-between gap-3">
+    {/* The trend moves below the figure rather than splitting it when both do not fit. */}
+    <div className="mt-1 flex flex-wrap items-end justify-between gap-x-3 gap-y-1">
       <div className={`num font-semibold tracking-tight text-on-surface ${size === 'lg' ? 'text-[1.75rem] leading-9 xl:text-[2rem] xl:leading-10 [overflow-wrap:anywhere]' : 'truncate text-[1.375rem] leading-8'}`}>
         {value}
       </div>
