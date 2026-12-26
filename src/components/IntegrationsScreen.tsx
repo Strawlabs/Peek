@@ -423,6 +423,178 @@ function EnterpriseConfigModal({
 
 // ─── Main Component ───────────────────────────────────────────────────────────
 
+function relativeTime(iso: string | null): string {
+  if (!iso) return 'never';
+  const diffMs = Date.now() - new Date(iso).getTime();
+  const mins = Math.round(diffMs / 60000);
+  if (mins < 1) return 'just now';
+  if (mins < 60) return `${mins}m ago`;
+  const hours = Math.round(mins / 60);
+  if (hours < 24) return `${hours}h ago`;
+  return `${Math.round(hours / 24)}d ago`;
+}
+
+function AnthropicConnectPanel() {
+  const { providerConnections, usageBuckets, entityMappings, currentUserRole, connectAnthropic, syncAnthropicUsage, setEntityMapping } = useAppState();
+  const [adminKey, setAdminKey] = useState('');
+  const [connecting, setConnecting] = useState(false);
+  const [syncing, setSyncing] = useState(false);
+  const [banner, setBanner] = useState<{ ok: boolean; message: string } | null>(null);
+
+  const connection = providerConnections.find((c) => c.provider === 'anthropic' && c.key_type === 'admin');
+  const isConnected = connection?.status === 'connected';
+  const canManage = currentUserRole !== 'Viewer';
+
+  const handleConnect = async () => {
+    if (!adminKey.trim()) return;
+    setConnecting(true);
+    setBanner(null);
+    const res = await connectAnthropic(adminKey.trim());
+    setConnecting(false);
+    if (res.success) {
+      setBanner({ ok: true, message: `Connected — key ending …${res.last4}. Initial 30-day sync started.` });
+      setAdminKey('');
+    } else {
+      setBanner({ ok: false, message: res.error || 'Failed to connect.' });
+    }
+  };
+
+  const handleSync = async () => {
+    setSyncing(true);
+    setBanner(null);
+    const res = await syncAnthropicUsage();
+    setSyncing(false);
+    if (res.success) {
+      const s = res.summary;
+      setBanner({ ok: true, message: `Synced — ${s?.usageBucketsIngested ?? 0} usage buckets, ${s?.costBucketsIngested ?? 0} cost buckets ingested.${s?.costUnitWarning ? ` ⚠️ ${s.costUnitWarning}` : ''}` });
+    } else {
+      setBanner({ ok: false, message: res.error || 'Sync failed.' });
+    }
+  };
+
+  // Distinct api_key_id / workspace_id values observed in ingested usage, for the mapping panel.
+  const observedDimensions = React.useMemo(() => {
+    const seen = new Map<string, { dimension: 'api_key_id' | 'workspace_id'; value: string }>();
+    for (const b of usageBuckets) {
+      if (b.api_key_id) seen.set(`api_key_id:${b.api_key_id}`, { dimension: 'api_key_id', value: b.api_key_id });
+      if (b.workspace_id) seen.set(`workspace_id:${b.workspace_id}`, { dimension: 'workspace_id', value: b.workspace_id });
+    }
+    return Array.from(seen.values());
+  }, [usageBuckets]);
+
+  return (
+    <div className="glass-card rounded-xl p-6 space-y-4 border border-primary/20">
+      <div className="flex items-center gap-2">
+        <span className="material-symbols-outlined text-primary">link</span>
+        <h3 className="font-headline-sm text-headline-sm text-on-surface">Connect Claude Account</h3>
+      </div>
+      <p className="text-body-sm text-on-surface-variant">
+        Paste an Anthropic <strong>Admin API key</strong> (<code className="font-mono text-xs">sk-ant-admin01-…</code>) to pull real token usage and cost
+        directly from your organization's Claude Platform account — no code changes, no proxy in your traffic path.
+      </p>
+
+      {isConnected ? (
+        <div className="flex flex-wrap items-center gap-4 bg-surface-container-high rounded-lg p-4">
+          <span className="w-2 h-2 rounded-full bg-emerald-500 shadow-[0_0_6px_#10b981]" />
+          <span className="text-body-sm text-on-surface">
+            Connected · key ending <span className="font-mono">…{connection?.admin_key_last4}</span> · last synced: {relativeTime(connection?.last_sync_at ?? null)}
+          </span>
+          {connection?.last_sync_status && connection.last_sync_status !== 'ok' && (
+            <span className="text-label-sm text-amber-400">{connection.last_sync_status}</span>
+          )}
+          {canManage && (
+            <button
+              onClick={handleSync}
+              disabled={syncing}
+              className="ml-auto flex items-center gap-2 bg-primary text-on-primary px-4 py-2 rounded-lg text-xs font-bold hover:opacity-90 disabled:opacity-50 transition-all"
+            >
+              {syncing ? (
+                <>
+                  <span className="w-3 h-3 border-2 border-on-primary border-t-transparent rounded-full animate-spin" />
+                  Syncing…
+                </>
+              ) : (
+                <>
+                  <span className="material-symbols-outlined text-[16px]">sync</span>
+                  Sync Now
+                </>
+              )}
+            </button>
+          )}
+        </div>
+      ) : canManage ? (
+        <div className="flex flex-col sm:flex-row gap-3">
+          <input
+            type="password"
+            value={adminKey}
+            onChange={(e) => setAdminKey(e.target.value)}
+            placeholder="sk-ant-admin01-..."
+            className="flex-1 bg-surface-container border border-outline-variant rounded-lg px-3 py-2 text-xs text-on-surface font-mono placeholder:text-outline focus:outline-none focus:border-primary transition-colors"
+          />
+          <button
+            onClick={handleConnect}
+            disabled={connecting || !adminKey.trim()}
+            className="flex items-center justify-center gap-2 bg-primary text-on-primary px-4 py-2 rounded-lg text-xs font-bold hover:opacity-90 disabled:opacity-50 transition-all whitespace-nowrap"
+          >
+            {connecting ? (
+              <>
+                <span className="w-3 h-3 border-2 border-on-primary border-t-transparent rounded-full animate-spin" />
+                Testing…
+              </>
+            ) : (
+              'Test & Connect'
+            )}
+          </button>
+        </div>
+      ) : (
+        <p className="text-label-sm text-on-surface-variant italic">Only Governance Managers and Admins can connect a Claude account.</p>
+      )}
+
+      {banner && (
+        <div className={`rounded-lg px-4 py-2.5 text-body-sm border ${
+          banner.ok ? 'bg-emerald-950/40 border-emerald-800/40 text-emerald-300' : 'bg-rose-950/40 border-rose-800/40 text-rose-300'
+        }`}>
+          {banner.message}
+        </div>
+      )}
+
+      {isConnected && observedDimensions.length > 0 && (
+        <div className="pt-2 border-t border-outline-variant/40">
+          <h4 className="text-label-sm font-bold text-on-surface-variant uppercase mb-3">User & Workspace Mapping</h4>
+          <div className="space-y-2">
+            {observedDimensions.map(({ dimension, value }) => {
+              const mapping = entityMappings.find((m) => m.dimension === dimension && m.dimension_value === value);
+              return (
+                <div key={`${dimension}:${value}`} className="flex items-center gap-3 text-body-sm">
+                  <span className="font-mono text-xs text-on-surface-variant truncate max-w-[220px]" title={value}>
+                    {dimension === 'api_key_id' ? '🔑' : '🗂️'} {value}
+                  </span>
+                  <input
+                    type="email"
+                    disabled={!canManage}
+                    defaultValue={mapping?.mapped_user_email || ''}
+                    placeholder="user@company.com"
+                    onBlur={(e) => setEntityMapping(dimension, value, e.target.value || null, mapping?.mapped_team ?? null)}
+                    className="flex-1 max-w-[220px] bg-surface-container border border-outline-variant rounded px-2 py-1 text-xs text-on-surface focus:outline-none focus:border-primary disabled:opacity-50"
+                  />
+                  <input
+                    type="text"
+                    disabled={!canManage}
+                    defaultValue={mapping?.mapped_team || ''}
+                    placeholder="Team"
+                    onBlur={(e) => setEntityMapping(dimension, value, mapping?.mapped_user_email ?? null, e.target.value || null)}
+                    className="w-32 bg-surface-container border border-outline-variant rounded px-2 py-1 text-xs text-on-surface focus:outline-none focus:border-primary disabled:opacity-50"
+                  />
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
 export const IntegrationsScreen: React.FC = () => {
   const { providers, toggleProvider, notifications, sendTestNotification, channels, updateChannelConfig, enterpriseIntegrations, updateEnterpriseIntegration, apiKeys, generateVirtualKey, revokeVirtualKey } = useAppState();
   const [activeTab, setActiveTab] = useState<'providers' | 'virtual_keys' | 'enterprise' | 'notifications'>('providers');
@@ -512,7 +684,8 @@ export const IntegrationsScreen: React.FC = () => {
 
       {/* ── Tab: LLM Providers ─────────────────────────────────────────────── */}
       {activeTab === 'providers' && (
-        <div>
+        <div className="space-y-6">
+          <AnthropicConnectPanel />
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
             {providers.map((p) => (
               <div key={p.id} className="glass-card rounded-xl p-6 flex flex-col justify-between">

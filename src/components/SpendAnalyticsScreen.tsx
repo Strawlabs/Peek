@@ -1,11 +1,191 @@
 import React, { useState } from 'react';
 import { useAppState } from '../context/StateContext';
 
+function labelForEntity(
+  dimension: 'api_key_id' | 'workspace_id',
+  value: string,
+  entityMappings: ReturnType<typeof useAppState>['entityMappings']
+): string {
+  const mapping = entityMappings.find((m) => m.dimension === dimension && m.dimension_value === value);
+  if (mapping?.mapped_user_email) return mapping.mapped_user_email;
+  if (mapping?.mapped_team) return mapping.mapped_team;
+  return value;
+}
+
+function AnthropicUsageView() {
+  const { providerConnections, usageBuckets, costBuckets, entityMappings } = useAppState();
+  const connection = providerConnections.find((c) => c.provider === 'anthropic' && c.key_type === 'admin');
+
+  if (!connection || connection.status !== 'connected') {
+    return (
+      <div className="glass-card rounded-xl p-10 text-center space-y-3">
+        <span className="material-symbols-outlined text-[40px] text-outline">link_off</span>
+        <h3 className="font-headline-sm text-headline-sm text-on-surface">No Claude account connected</h3>
+        <p className="text-body-sm text-on-surface-variant max-w-md mx-auto">
+          Connect an Anthropic Admin API key in <strong>Integrations → LLM Providers</strong> to pull real usage and cost data here.
+        </p>
+      </div>
+    );
+  }
+
+  const totalCost = costBuckets.reduce((sum, c) => sum + c.cost_usd, 0);
+  const totalTokens = usageBuckets.reduce((sum, u) => sum + u.uncached_input_tokens + u.cached_input_tokens + u.cache_creation_tokens + u.output_tokens, 0);
+
+  if (usageBuckets.length === 0 && costBuckets.length === 0) {
+    return (
+      <div className="glass-card rounded-xl p-10 text-center space-y-3">
+        <span className="material-symbols-outlined text-[40px] text-primary">hourglass_empty</span>
+        <h3 className="font-headline-sm text-headline-sm text-on-surface">Connected — nothing synced yet</h3>
+        <p className="text-body-sm text-on-surface-variant max-w-md mx-auto">
+          Click "Sync Now" on the Integrations page to pull your organization's real Anthropic usage history.
+        </p>
+      </div>
+    );
+  }
+
+  // Token usage by model — exact counts, no dollar estimation (cost_report doesn't group by model).
+  const tokensByModel = usageBuckets.reduce((acc, u) => {
+    const key = u.model || 'unknown';
+    acc[key] = (acc[key] || 0) + u.uncached_input_tokens + u.cached_input_tokens + u.cache_creation_tokens + u.output_tokens;
+    return acc;
+  }, {} as Record<string, number>);
+  const sortedModels = Object.entries(tokensByModel).sort((a, b) => b[1] - a[1]);
+  const maxModelTokens = Math.max(...sortedModels.map(([, v]) => v), 1);
+
+  // Cost by workspace (exact — cost_report's only grouping dimension besides description).
+  const costByWorkspace = costBuckets.reduce((acc, c) => {
+    const key = c.workspace_id || 'default';
+    acc[key] = (acc[key] || 0) + c.cost_usd;
+    return acc;
+  }, {} as Record<string, number>);
+  const sortedWorkspaces = Object.entries(costByWorkspace).sort((a, b) => b[1] - a[1]);
+  const maxWorkspaceCost = Math.max(...sortedWorkspaces.map(([, v]) => v), 0.01);
+
+  // Token usage by API key — this is the closest thing to "per user" without a real
+  // per-user dimension from Anthropic; resolved through entity_mappings when set.
+  const tokensByApiKey = usageBuckets.reduce((acc, u) => {
+    const key = u.api_key_id || 'Workbench / unattributed';
+    const tokens = u.uncached_input_tokens + u.cached_input_tokens + u.cache_creation_tokens + u.output_tokens;
+    acc[key] = (acc[key] || 0) + tokens;
+    return acc;
+  }, {} as Record<string, number>);
+  const sortedApiKeys = Object.entries(tokensByApiKey).sort((a, b) => b[1] - a[1]);
+  const maxApiKeyTokens = Math.max(...sortedApiKeys.map(([, v]) => v), 1);
+
+  // Daily token trend, last 15 days.
+  const last15Days = Array.from({ length: 15 }, (_, i) => {
+    const d = new Date();
+    d.setDate(d.getDate() - (14 - i));
+    return d.toDateString();
+  });
+  const dailyTokens = last15Days.map((dayStr) =>
+    usageBuckets
+      .filter((u) => new Date(u.bucket_start).toDateString() === dayStr)
+      .reduce((sum, u) => sum + u.uncached_input_tokens + u.cached_input_tokens + u.cache_creation_tokens + u.output_tokens, 0)
+  );
+  const maxDailyTokens = Math.max(...dailyTokens, 1);
+
+  return (
+    <div className="space-y-6">
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+        <div className="glass-card rounded-xl p-6">
+          <p className="text-label-sm text-on-surface-variant uppercase mb-1">Total Cost (synced window)</p>
+          <p className="text-headline-lg font-bold text-primary">${totalCost.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</p>
+          <p className="text-label-sm text-on-surface-variant mt-1">from real Anthropic Cost API data</p>
+        </div>
+        <div className="glass-card rounded-xl p-6">
+          <p className="text-label-sm text-on-surface-variant uppercase mb-1">Total Tokens (synced window)</p>
+          <p className="text-headline-lg font-bold text-on-surface">{totalTokens.toLocaleString()}</p>
+          <p className="text-label-sm text-on-surface-variant mt-1">from real Anthropic Usage API data</p>
+        </div>
+      </div>
+
+      <div className="glass-card rounded-xl p-6 space-y-4">
+        <h3 className="font-headline-sm text-headline-sm text-on-surface">Daily Token Usage</h3>
+        <div className="h-48 flex items-end gap-2 px-2 border-b border-outline-variant">
+          {dailyTokens.map((tokens, idx) => {
+            const pct = (tokens / maxDailyTokens) * 90;
+            return (
+              <div key={idx} style={{ height: `${Math.max(pct, 3)}%` }} className="flex-1 bg-primary/20 rounded-t border-t border-primary/40 hover:bg-primary/40 group relative cursor-pointer transition-all">
+                <div className="hidden group-hover:block absolute -top-8 left-1/2 -translate-x-1/2 bg-surface-container border border-outline px-2 py-1 rounded text-label-sm whitespace-nowrap z-10 shadow-lg">
+                  {tokens.toLocaleString()} tok
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      </div>
+
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+        <div className="glass-card rounded-xl p-6">
+          <h3 className="font-headline-sm text-headline-sm text-on-surface mb-4">Token Usage by Model</h3>
+          <div className="space-y-3">
+            {sortedModels.map(([model, tokens]) => (
+              <div key={model}>
+                <div className="flex justify-between text-body-sm mb-1">
+                  <span className="text-on-surface font-mono text-xs">{model}</span>
+                  <span className="text-on-surface-variant font-mono">{tokens.toLocaleString()}</span>
+                </div>
+                <div className="h-2 bg-surface-variant rounded-full overflow-hidden">
+                  <div style={{ width: `${Math.max((tokens / maxModelTokens) * 100, 2)}%` }} className="h-full rounded-full bg-primary" />
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+
+        <div className="glass-card rounded-xl p-6">
+          <h3 className="font-headline-sm text-headline-sm text-on-surface mb-4">Cost by Workspace</h3>
+          <div className="space-y-3">
+            {sortedWorkspaces.map(([workspaceId, cost]) => (
+              <div key={workspaceId}>
+                <div className="flex justify-between text-body-sm mb-1">
+                  <span className="text-on-surface font-mono text-xs truncate max-w-[160px]">
+                    {workspaceId === 'default' ? 'Default workspace' : labelForEntity('workspace_id', workspaceId, entityMappings)}
+                  </span>
+                  <span className="text-on-surface-variant font-mono">${cost.toFixed(4)}</span>
+                </div>
+                <div className="h-2 bg-surface-variant rounded-full overflow-hidden">
+                  <div style={{ width: `${Math.max((cost / maxWorkspaceCost) * 100, 2)}%` }} className="h-full rounded-full bg-tertiary" />
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      </div>
+
+      <div className="glass-card rounded-xl p-6">
+        <div className="flex items-center justify-between mb-4">
+          <h3 className="font-headline-sm text-headline-sm text-on-surface">Token Usage by User / API Key</h3>
+          <span className="text-label-sm text-on-surface-variant">Map keys to people in Integrations</span>
+        </div>
+        <div className="space-y-3">
+          {sortedApiKeys.map(([apiKeyId, tokens]) => (
+            <div key={apiKeyId}>
+              <div className="flex justify-between text-body-sm mb-1">
+                <span className="text-on-surface font-mono text-xs truncate max-w-[240px]">
+                  {apiKeyId === 'Workbench / unattributed' ? apiKeyId : labelForEntity('api_key_id', apiKeyId, entityMappings)}
+                </span>
+                <span className="text-on-surface-variant font-mono">{tokens.toLocaleString()} tok</span>
+              </div>
+              <div className="h-2 bg-surface-variant rounded-full overflow-hidden">
+                <div style={{ width: `${Math.max((tokens / maxApiKeyTokens) * 100, 2)}%` }} className="h-full rounded-full bg-primary" />
+              </div>
+            </div>
+          ))}
+        </div>
+      </div>
+    </div>
+  );
+}
+
 export const SpendAnalyticsScreen: React.FC = () => {
-  const { requests, budgets } = useAppState();
+  const { requests, budgets, currentUserRole } = useAppState();
+  const [dataSource, setDataSource] = useState<'gateway' | 'anthropic'>('gateway');
   const [selectedProvider, setSelectedProvider] = useState('All');
   const [selectedTeam, setSelectedTeam] = useState('All');
   const [currentPage, setCurrentPage] = useState(1);
+  const [expandedTeam, setExpandedTeam] = useState<string | null>(null);
   const itemsPerPage = 6;
 
   // Filter requests
@@ -28,6 +208,41 @@ export const SpendAnalyticsScreen: React.FC = () => {
     acc[r.team] = (acc[r.team] || 0) + r.cost;
     return acc;
   }, {} as Record<string, number>);
+
+  // Group by user within each team (for admin drill-down)
+  const teamUserTotals = filteredRequests.reduce((acc, r) => {
+    const user = r.user_email || 'unknown';
+    if (!acc[r.team]) acc[r.team] = {};
+    acc[r.team][user] = (acc[r.team][user] || 0) + r.cost;
+    return acc;
+  }, {} as Record<string, Record<string, number>>);
+
+  // Group by model
+  const modelTotals = filteredRequests.reduce((acc, r) => {
+    const key = r.model;
+    acc[key] = (acc[key] || 0) + r.cost;
+    return acc;
+  }, {} as Record<string, number>);
+  const modelProviders = filteredRequests.reduce((acc, r) => {
+    acc[r.model] = r.provider;
+    return acc;
+  }, {} as Record<string, string>);
+  const sortedModels = Object.entries(modelTotals).sort((a, b) => b[1] - a[1]);
+  const maxModelCost = Math.max(...sortedModels.map(([, v]) => v), 1);
+
+  // Group by month (last 6 calendar months)
+  const last6Months = Array.from({ length: 6 }, (_, i) => {
+    const d = new Date();
+    d.setDate(1);
+    d.setMonth(d.getMonth() - (5 - i));
+    return { year: d.getFullYear(), month: d.getMonth(), label: d.toLocaleDateString(undefined, { month: 'short', year: '2-digit' }) };
+  });
+  const monthlyCosts = last6Months.map(({ year, month }) =>
+    filteredRequests
+      .filter((r) => { const d = new Date(r.timestamp); return d.getFullYear() === year && d.getMonth() === month; })
+      .reduce((sum, r) => sum + r.cost, 0)
+  );
+  const maxMonthlyCost = Math.max(...monthlyCosts, 5);
 
   // Daily spend trend calculation (last 15 days)
   const last15Days = Array.from({ length: 15 }, (_, i) => {
@@ -79,6 +294,32 @@ export const SpendAnalyticsScreen: React.FC = () => {
         </div>
       </header>
 
+      {/* Data source tabs */}
+      <div className="flex gap-1 bg-surface-container rounded-xl p-1 w-fit">
+        <button
+          onClick={() => setDataSource('gateway')}
+          className={`flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-bold transition-all ${
+            dataSource === 'gateway' ? 'bg-primary text-on-primary shadow' : 'text-on-surface-variant hover:text-on-surface'
+          }`}
+        >
+          <span className="material-symbols-outlined text-[16px]">terminal</span>
+          Gateway Requests
+        </button>
+        <button
+          onClick={() => setDataSource('anthropic')}
+          className={`flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-bold transition-all ${
+            dataSource === 'anthropic' ? 'bg-primary text-on-primary shadow' : 'text-on-surface-variant hover:text-on-surface'
+          }`}
+        >
+          <span className="material-symbols-outlined text-[16px]">link</span>
+          Anthropic Usage (Connected Account)
+        </button>
+      </div>
+
+      {dataSource === 'anthropic' ? (
+        <AnthropicUsageView />
+      ) : (
+      <>
       {/* Filters Bar */}
       <section className="glass-card rounded-xl p-4 flex flex-wrap gap-4 items-center">
         <div className="flex items-center gap-2 bg-surface-container px-3 py-2 rounded-lg border border-outline-variant">
@@ -193,26 +434,131 @@ export const SpendAnalyticsScreen: React.FC = () => {
           </div>
         </div>
 
+        {/* Spend by Model */}
+        <div className="col-span-12 md:col-span-6 lg:col-span-6 glass-card rounded-xl p-6">
+          <div className="flex items-center gap-2 mb-6">
+            <span className="material-symbols-outlined text-primary text-[20px]">deployed_code</span>
+            <h3 className="font-headline-sm text-headline-sm text-on-surface">Spend by Model</h3>
+          </div>
+          {sortedModels.length === 0 ? (
+            <p className="text-body-sm text-on-surface-variant">No requests match the current filters.</p>
+          ) : (
+            <div className="space-y-4">
+              {sortedModels.map(([model, cost]) => {
+                const pct = (cost / maxModelCost) * 100;
+                const share = totalCost > 0 ? (cost / totalCost) * 100 : 0;
+                return (
+                  <div key={model}>
+                    <div className="flex justify-between text-body-sm mb-1.5">
+                      <span className="text-on-surface font-mono text-xs">
+                        {model} <span className="text-outline">({modelProviders[model]})</span>
+                      </span>
+                      <span className="text-on-surface-variant font-mono">
+                        ${cost.toFixed(2)} ({share.toFixed(1)}%)
+                      </span>
+                    </div>
+                    <div className="h-2 bg-surface-variant rounded-full overflow-hidden">
+                      <div style={{ width: `${Math.max(pct, 2)}%` }} className="h-full rounded-full bg-primary" />
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+
+        {/* Monthly Spend Trend */}
+        <div className="col-span-12 md:col-span-6 lg:col-span-6 glass-card rounded-xl p-6 space-y-4">
+          <div>
+            <h3 className="font-headline-sm text-headline-sm text-on-surface">Monthly Spend Trend</h3>
+            <p className="font-body-sm text-body-sm text-on-surface-variant">Total cost per calendar month (last 6 months)</p>
+          </div>
+          <div className="h-48 flex items-end gap-3 px-2 border-b border-outline-variant">
+            {monthlyCosts.map((cost, idx) => {
+              const pct = (cost / maxMonthlyCost) * 90;
+              return (
+                <div
+                  key={idx}
+                  style={{ height: `${Math.max(pct, 4)}%` }}
+                  className="flex-1 bg-tertiary/20 rounded-t border-t border-tertiary/40 transition-all hover:bg-tertiary/40 group relative cursor-pointer"
+                >
+                  <div className="hidden group-hover:block absolute -top-10 left-1/2 -translate-x-1/2 bg-surface-container border border-outline px-2 py-1 rounded text-label-sm whitespace-nowrap z-10 shadow-lg">
+                    ${cost.toFixed(2)}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+          <div className="flex justify-between text-[10px] text-outline font-bold px-2">
+            {last6Months.map((m) => (
+              <span key={m.label} className="flex-1 text-center">{m.label}</span>
+            ))}
+          </div>
+        </div>
+
         {/* Team Attribution */}
         <div className="col-span-12 md:col-span-6 lg:col-span-6 glass-card rounded-xl p-6">
-          <h3 className="font-headline-sm text-headline-sm text-on-surface mb-6">Team Attribution</h3>
+          <div className="flex items-center justify-between mb-6">
+            <h3 className="font-headline-sm text-headline-sm text-on-surface">Team Attribution</h3>
+            {currentUserRole !== 'Viewer' && (
+              <span className="text-label-sm text-on-surface-variant">Click a team for per-user costs</span>
+            )}
+          </div>
           <div className="space-y-4">
             {Object.keys(budgets).map((team) => {
               const spent = teamTotals[team] || 0;
               const limit = budgets[team].limit;
               const pct = (spent / limit) * 100;
+              const canDrill = currentUserRole !== 'Viewer';
+              const isExpanded = expandedTeam === team;
+              const userRows = Object.entries(teamUserTotals[team] || {}).sort((a, b) => b[1] - a[1]);
               return (
                 <div key={team}>
-                  <div className="flex justify-between text-body-sm mb-1.5">
-                    <span className="text-on-surface">{team}</span>
-                    <span className="text-on-surface-variant font-mono">${spent.toFixed(2)} / ${limit.toLocaleString()} ({pct.toFixed(1)}%)</span>
+                  <div
+                    onClick={() => canDrill && setExpandedTeam(isExpanded ? null : team)}
+                    className={canDrill ? 'cursor-pointer' : undefined}
+                  >
+                    <div className="flex justify-between text-body-sm mb-1.5">
+                      <span className="text-on-surface flex items-center gap-1">
+                        {canDrill && (
+                          <span className="material-symbols-outlined text-[16px] text-on-surface-variant">
+                            {isExpanded ? 'expand_more' : 'chevron_right'}
+                          </span>
+                        )}
+                        {team}
+                      </span>
+                      <span className="text-on-surface-variant font-mono">${spent.toFixed(2)} / ${limit.toLocaleString()} ({pct.toFixed(1)}%)</span>
+                    </div>
+                    <div className="h-2 bg-surface-variant rounded-full overflow-hidden">
+                      <div
+                        style={{ width: `${Math.min(pct, 100)}%` }}
+                        className={`h-full rounded-full ${pct > 90 ? 'bg-rose-500 animate-pulse' : 'bg-primary'}`}
+                      ></div>
+                    </div>
                   </div>
-                  <div className="h-2 bg-surface-variant rounded-full overflow-hidden">
-                    <div 
-                      style={{ width: `${Math.min(pct, 100)}%` }} 
-                      className={`h-full rounded-full ${pct > 90 ? 'bg-rose-500 animate-pulse' : 'bg-primary'}`}
-                    ></div>
-                  </div>
+
+                  {canDrill && isExpanded && (
+                    <div className="mt-3 ml-5 pl-3 border-l border-outline-variant space-y-2">
+                      {userRows.length === 0 ? (
+                        <p className="text-label-sm text-on-surface-variant">No attributed requests for this team.</p>
+                      ) : (
+                        userRows.map(([email, cost]) => {
+                          const userPct = spent > 0 ? (cost / spent) * 100 : 0;
+                          return (
+                            <div key={email}>
+                              <div className="flex justify-between text-label-sm mb-1">
+                                <span className="text-on-surface-variant font-mono text-xs truncate max-w-[60%]">{email}</span>
+                                <span className="text-on-surface font-mono text-xs">${cost.toFixed(4)} ({userPct.toFixed(1)}%)</span>
+                              </div>
+                              <div className="h-1.5 bg-surface-variant rounded-full overflow-hidden">
+                                <div style={{ width: `${Math.max(userPct, 2)}%` }} className="h-full rounded-full bg-tertiary" />
+                              </div>
+                            </div>
+                          );
+                        })
+                      )}
+                    </div>
+                  )}
                 </div>
               );
             })}
@@ -323,6 +669,8 @@ export const SpendAnalyticsScreen: React.FC = () => {
           </div>
         </div>
       </section>
+      </>
+      )}
     </div>
   );
 };

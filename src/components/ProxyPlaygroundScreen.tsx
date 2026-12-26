@@ -3,7 +3,7 @@ import { useAppState } from '../context/StateContext';
 import { supabase } from '../lib/supabase';
 
 export const ProxyPlaygroundScreen: React.FC = () => {
-  const { providers, routeGatewayRequest, apiKeys } = useAppState();
+  const { providers, routeGatewayRequest, apiKeys, authSession } = useAppState();
   const [prompt, setPrompt] = useState('Process workflow tasks for Support Chatbot');
   const [provider, setProvider] = useState('openai');
   const [model, setModel] = useState('gpt-4o');
@@ -30,7 +30,7 @@ export const ProxyPlaygroundScreen: React.FC = () => {
       if (gatewayMode === 'live') {
         const traceLog: string[] = [
           `[SYSTEM] Connecting to live Edge Function endpoint: /v1-chat-completions`,
-          `[GATEWAY] Headers: X-Peek-Team=${team}, X-Peek-Workflow=${workflow}, X-Peek-Customer=${customer}`,
+          `[GATEWAY] Headers: X-Peek-Team=${team}, X-Peek-Workflow=${workflow}, X-Peek-Customer=${customer}, X-Peek-User=${authSession?.email || 'unknown'}`,
           `[GATEWAY] Auth Token: ${selectedKey ? 'pk_live_...' : 'Public Demo Bearer'}`,
           `[POLICY] Running server-side PII and model policy inspection...`
         ];
@@ -42,7 +42,8 @@ export const ProxyPlaygroundScreen: React.FC = () => {
             'Authorization': `Bearer ${keyHeader}`,
             'X-Peek-Team': team,
             'X-Peek-Workflow': workflow,
-            'X-Peek-Customer': customer
+            'X-Peek-Customer': customer,
+            'X-Peek-User': authSession?.email || 'unknown'
           }
         });
 

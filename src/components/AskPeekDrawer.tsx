@@ -1,5 +1,6 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { useAppState } from '../context/StateContext';
+import { supabase } from '../lib/supabase';
 
 interface Message {
   sender: 'ai' | 'user';
@@ -13,7 +14,7 @@ interface AskPeekDrawerProps {
 }
 
 export const AskPeekDrawer: React.FC<AskPeekDrawerProps> = ({ isOpen, onClose }) => {
-  const { requests, recommendations, policies } = useAppState();
+  const { requests, recommendations, policies, budgets } = useAppState();
   const [messages, setMessages] = useState<Message[]>([
     {
       sender: 'ai',
@@ -22,6 +23,7 @@ export const AskPeekDrawer: React.FC<AskPeekDrawerProps> = ({ isOpen, onClose })
     },
   ]);
   const [inputValue, setInputValue] = useState('');
+  const [isThinking, setIsThinking] = useState(false);
   const chatEndRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -30,8 +32,36 @@ export const AskPeekDrawer: React.FC<AskPeekDrawerProps> = ({ isOpen, onClose })
     }
   }, [messages, isOpen]);
 
-  const handleSend = (text: string) => {
-    if (!text.trim()) return;
+  const buildContext = () => {
+    const totalCost = requests.reduce((sum, r) => sum + r.cost, 0);
+    const flaggedCount = requests.filter(r => r.status.includes('Flagged')).length;
+    const piiCount = requests.filter(r => r.status.includes('PII')).length;
+    const policyViolationCount = requests.filter(r => r.status === 'Policy Flagged' || r.status === 'Policy Blocked').length;
+
+    const costByTeam: Record<string, number> = {};
+    for (const r of requests) costByTeam[r.team] = (costByTeam[r.team] || 0) + r.cost;
+    const topSpendByTeam = Object.entries(costByTeam)
+      .map(([team, cost]) => ({ team, cost: parseFloat(cost.toFixed(2)) }))
+      .sort((a, b) => b.cost - a.cost)
+      .slice(0, 5);
+
+    return {
+      totalCost: parseFloat(totalCost.toFixed(2)),
+      totalRequests: requests.length,
+      flaggedCount,
+      piiCount,
+      policyViolationCount,
+      activePolicies: policies.filter(p => p.active).map(p => ({ name: p.name, type: p.type, action: p.action })),
+      activeRecommendations: recommendations
+        .filter(r => r.status === 'active')
+        .map(r => ({ title: r.title, suggestion: r.suggestion, savings: r.savings, confidence: r.confidence })),
+      budgets: Object.entries(budgets).map(([team, b]) => ({ team, limit: b.limit, spent: parseFloat(b.spent.toFixed(2)) })),
+      topSpendByTeam,
+    };
+  };
+
+  const handleSend = async (text: string) => {
+    if (!text.trim() || isThinking) return;
 
     const userMsg: Message = {
       sender: 'user',
@@ -39,49 +69,41 @@ export const AskPeekDrawer: React.FC<AskPeekDrawerProps> = ({ isOpen, onClose })
       timestamp: new Date(),
     };
 
+    const history = messages;
     setMessages((prev) => [...prev, userMsg]);
     setInputValue('');
+    setIsThinking(true);
 
-    // Simulate AI response
-    setTimeout(() => {
-      let aiResponseText = '';
-      const query = text.toLowerCase();
+    try {
+      const { data, error } = await supabase.functions.invoke('ask-peek', {
+        body: {
+          question: text,
+          history: history.map(m => ({ sender: m.sender, text: m.text })),
+          context: buildContext(),
+        },
+      });
 
-      if (query.includes('spend') || query.includes('cost') || query.includes('increase')) {
-        const totalCost = requests.reduce((sum, r) => sum + r.cost, 0);
-        const flaggedCount = requests.filter(r => r.status.includes('Flagged')).length;
-        aiResponseText = `Based on the latest telemetry, total analyzed AI spend is **$${totalCost.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}**. We noticed **${flaggedCount}** policy flags. The largest expenditure comes from **Engineering** ($${(totalCost * 0.43).toLocaleString(undefined, { maximumFractionDigits: 0 })}), followed by **Customer Success** ($${(totalCost * 0.26).toLocaleString(undefined, { maximumFractionDigits: 0 })}). Spend increased primarily due to high prompt volume on premium models like GPT-4o and Claude 3.5 Sonnet.`;
-      } else if (query.includes('policy') || query.includes('violation') || query.includes('leak')) {
-        const piiCount = requests.filter(r => r.status.includes('PII')).length;
-        const policyCount = requests.filter(r => r.status === 'Policy Flagged' || r.status === 'Policy Blocked').length;
-        const activePolicies = policies.filter(p => p.active).map(p => p.name).join(', ');
-        aiResponseText = `Currently, we have **${policies.filter(p => p.active).length}** active policies: **${activePolicies}**. \n\nOur telemetry logs show:\n- **${piiCount}** PII leaks flagged/blocked.\n- **${policyCount}** model restriction violations (e.g. Marketing team calling GPT-4o).\n\nYou can review specific alerts in the **Governance Center** or test routing live in the **Proxy Playground**.`;
-      } else if (query.includes('reduce') || query.includes('save') || query.includes('optimize')) {
-        const activeRecs = recommendations.filter(r => r.status === 'active');
-        if (activeRecs.length > 0) {
-          const savings = activeRecs.reduce((sum, r) => sum + r.savings, 0);
-          aiResponseText = `We identified **${activeRecs.length}** actionable optimization opportunities with total estimated savings of **$${savings.toLocaleString()}/month**:\n\n` + 
-            activeRecs.map(r => `* **${r.title}**: Estimated savings of **$${r.savings}** (Confidence: ${r.confidence}%).`).join('\n') +
-            `\n\nYou can approve these savings immediately inside the **Intelligence Center**.`;
-        } else {
-          aiResponseText = "All identified optimization recommendations have been applied or dismissed. No further cost reductions are flagged at this time.";
-        }
-      } else {
-        aiResponseText = `I received your query: "${text}". I can help you with cost summaries, policy violations, and recommendations. Try asking:
-- "Why did AI spend increase?"
-- "Show policy violations"
-- "Where can we reduce AI costs?"`;
+      if (error || data?.error) {
+        throw new Error(data?.error || error?.message || 'Ask Peek is unavailable right now.');
       }
 
       setMessages((prev) => [
         ...prev,
+        { sender: 'ai', text: data.answer as string, timestamp: new Date() },
+      ]);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Unknown error';
+      setMessages((prev) => [
+        ...prev,
         {
           sender: 'ai',
-          text: aiResponseText,
+          text: `⚠️ I couldn't reach the Claude-powered analyst backend (${message}). Make sure the \`ask-peek\` edge function is deployed with an \`ANTHROPIC_API_KEY\` secret.`,
           timestamp: new Date(),
         },
       ]);
-    }, 800);
+    } finally {
+      setIsThinking(false);
+    }
   };
 
   return (

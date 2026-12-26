@@ -47,7 +47,8 @@ create table if not exists public.requests (
   customer text not null,
   prompt text not null,
   response text not null,
-  status text not null
+  status text not null,
+  user_email text
 );
 
 create table if not exists public.policies (
@@ -161,7 +162,9 @@ on conflict (id) do nothing;
 insert into public.policies (id, org_id, name, description, type, active, action) values
 ('pol-pii', 'org-default', 'PII Protection (Anti-leakage)', 'Scan prompt text for SSN, credit cards, or emails. Flag and mask or block.', 'data_leakage', true, 'block'),
 ('pol-models', 'org-default', 'Approved Model Guardrails', 'Restrict production environments from using non-approved or premium cost models.', 'model_restriction', true, 'flag'),
-('pol-residency', 'org-default', 'Data Residency Standard', 'Ensure customer data does not leave US region.', 'residency', false, 'flag')
+('pol-residency', 'org-default', 'Data Residency Standard', 'Ensure customer data does not leave US region.', 'residency', false, 'flag'),
+('pol-injection', 'org-default', 'Prompt Injection / Jailbreak Detection', 'Detect attempts to override system instructions, bypass safety guardrails, or extract hidden prompts.', 'prompt_injection', true, 'flag'),
+('pol-secrets', 'org-default', 'Secrets & Credential Leakage', 'Detect API keys, private keys, and access tokens pasted into prompts.', 'secrets_leakage', true, 'block')
 on conflict (id) do nothing;
 
 insert into public.budgets (team, org_id, limit_amount, spent) values
@@ -190,3 +193,208 @@ insert into public.users (id, org_id, name, email, role, status) values
 ('u2', 'org-default', 'James Carter', 'j.carter@peek.ai', 'Governance Manager', 'Active'),
 ('u3', 'org-default', 'Elena Rostova', 'e.rostova@peek.ai', 'Viewer', 'Active')
 on conflict (id) do nothing;
+
+-- =========================================================================
+-- Connect-and-Pull Anthropic Usage Ingestion (added post-v1)
+-- Customers paste a real Anthropic Admin API key; Peek pulls usage/cost
+-- directly from Anthropic's Usage & Cost Admin API — no proxy required.
+-- =========================================================================
+
+create table if not exists public.provider_connections (
+  id text primary key,
+  org_id text not null default 'org-default',
+  provider text not null check (provider in ('anthropic','openai','bedrock','grok')),
+  key_type text not null default 'admin',
+  vault_secret_id uuid,
+  admin_key_last4 text,
+  status text not null default 'pending' check (status in ('pending','connected','invalid','disconnected')),
+  last_validated_at timestamptz,
+  last_sync_at timestamptz,
+  last_sync_status text,
+  created_by text,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now(),
+  unique (org_id, provider, key_type)
+);
+alter table public.provider_connections enable row level security;
+-- Deliberately NO policy for anon/authenticated — this table holds a live
+-- billing credential (via vault_secret_id). RLS enabled + zero policies means
+-- deny-all for those roles; only service_role (edge functions) can touch it.
+-- This is the one table in this schema that intentionally departs from the
+-- "Allow public read/write" convention used everywhere else.
+
+create table if not exists public.usage_buckets (
+  id text primary key,
+  org_id text not null default 'org-default',
+  provider text not null default 'anthropic',
+  bucket_start timestamptz not null,
+  bucket_end timestamptz not null,
+  bucket_width text not null,
+  model text,
+  api_key_id text,
+  workspace_id text,
+  service_tier text,
+  context_window text,
+  uncached_input_tokens bigint not null default 0,
+  cached_input_tokens bigint not null default 0,
+  cache_creation_tokens bigint not null default 0,
+  output_tokens bigint not null default 0,
+  request_count bigint,
+  ingested_at timestamptz not null default now()
+);
+create unique index if not exists usage_buckets_dedup_idx on public.usage_buckets
+  (org_id, provider, bucket_start, bucket_width, coalesce(model,''), coalesce(api_key_id,''), coalesce(workspace_id,''), coalesce(service_tier,''));
+create index if not exists usage_buckets_org_time_idx on public.usage_buckets (org_id, bucket_start desc);
+alter table public.usage_buckets enable row level security;
+create policy "Allow public read" on public.usage_buckets for select using (true);
+
+create table if not exists public.cost_buckets (
+  id text primary key,
+  org_id text not null default 'org-default',
+  provider text not null default 'anthropic',
+  bucket_start timestamptz not null,
+  bucket_end timestamptz not null,
+  workspace_id text,
+  description text,
+  cost_usd numeric(14, 6) not null,
+  raw_value text not null,
+  ingested_at timestamptz not null default now()
+);
+create unique index if not exists cost_buckets_dedup_idx on public.cost_buckets
+  (org_id, provider, bucket_start, coalesce(workspace_id,''), coalesce(description,''));
+create index if not exists cost_buckets_org_time_idx on public.cost_buckets (org_id, bucket_start desc);
+alter table public.cost_buckets enable row level security;
+create policy "Allow public read" on public.cost_buckets for select using (true);
+
+create table if not exists public.entity_mappings (
+  id text primary key,
+  org_id text not null default 'org-default',
+  provider text not null default 'anthropic',
+  dimension text not null check (dimension in ('api_key_id','workspace_id')),
+  dimension_value text not null,
+  label text,
+  mapped_user_email text,
+  mapped_team text,
+  created_at timestamptz not null default now(),
+  unique (org_id, provider, dimension, dimension_value)
+);
+alter table public.entity_mappings enable row level security;
+create policy "Allow public read" on public.entity_mappings for select using (true);
+create policy "Allow public write" on public.entity_mappings for all using (true) with check (true);
+
+create table if not exists public.compliance_connections (
+  id text primary key,
+  org_id text not null default 'org-default',
+  provider text not null default 'anthropic',
+  vault_secret_id uuid,
+  compliance_key_last4 text,
+  granted_scopes text[] not null default '{}'::text[],
+  status text not null default 'disconnected' check (status in ('disconnected','connected','invalid')),
+  last_validated_at timestamptz,
+  created_by text,
+  created_at timestamptz not null default now()
+);
+alter table public.compliance_connections enable row level security;
+-- no anon/authenticated policy — service_role only
+
+-- ── Vault-backed secret storage RPCs (service_role only) ─────────────────
+-- These use Supabase Vault (pgsodium-backed) so a customer's Anthropic API
+-- key is encrypted at rest and never readable via the anon/authenticated
+-- PostgREST roles, only via these SECURITY DEFINER functions called from
+-- edge functions using the service role client.
+
+create or replace function public.peek_upsert_provider_connection(
+  p_org_id text, p_provider text, p_key_type text, p_secret text, p_last4 text
+) returns text
+language plpgsql
+security definer
+set search_path = public, vault
+as $$
+declare
+  v_id text := 'conn-' || p_provider || '-' || p_org_id;
+  v_secret_id uuid;
+begin
+  select vault_secret_id into v_secret_id from public.provider_connections where id = v_id;
+
+  if v_secret_id is not null then
+    perform vault.update_secret(v_secret_id, p_secret);
+  else
+    v_secret_id := vault.create_secret(p_secret, v_id, 'Peek provider connection secret');
+  end if;
+
+  insert into public.provider_connections (id, org_id, provider, key_type, vault_secret_id, admin_key_last4, status, last_validated_at, updated_at)
+  values (v_id, p_org_id, p_provider, p_key_type, v_secret_id, p_last4, 'connected', now(), now())
+  on conflict (id) do update set
+    vault_secret_id = excluded.vault_secret_id,
+    admin_key_last4 = excluded.admin_key_last4,
+    status = 'connected',
+    last_validated_at = now(),
+    updated_at = now();
+
+  return v_id;
+end;
+$$;
+revoke all on function public.peek_upsert_provider_connection(text,text,text,text,text) from public, anon, authenticated;
+grant execute on function public.peek_upsert_provider_connection(text,text,text,text,text) to service_role;
+
+create or replace function public.peek_get_provider_secret(p_org_id text, p_provider text, p_key_type text)
+returns text
+language sql
+security definer
+set search_path = public, vault
+as $$
+  select ds.decrypted_secret
+  from public.provider_connections pc
+  join vault.decrypted_secrets ds on ds.id = pc.vault_secret_id
+  where pc.org_id = p_org_id and pc.provider = p_provider and pc.key_type = p_key_type and pc.status = 'connected';
+$$;
+revoke all on function public.peek_get_provider_secret(text,text,text) from public, anon, authenticated;
+grant execute on function public.peek_get_provider_secret(text,text,text) to service_role;
+
+create or replace function public.peek_upsert_compliance_connection(
+  p_org_id text, p_provider text, p_secret text, p_last4 text, p_scopes text[]
+) returns text
+language plpgsql
+security definer
+set search_path = public, vault
+as $$
+declare
+  v_id text := 'compliance-' || p_provider || '-' || p_org_id;
+  v_secret_id uuid;
+begin
+  select vault_secret_id into v_secret_id from public.compliance_connections where id = v_id;
+
+  if v_secret_id is not null then
+    perform vault.update_secret(v_secret_id, p_secret);
+  else
+    v_secret_id := vault.create_secret(p_secret, v_id, 'Peek compliance connection secret');
+  end if;
+
+  insert into public.compliance_connections (id, org_id, provider, vault_secret_id, compliance_key_last4, granted_scopes, status, last_validated_at)
+  values (v_id, p_org_id, p_provider, v_secret_id, p_last4, p_scopes, 'connected', now())
+  on conflict (id) do update set
+    vault_secret_id = excluded.vault_secret_id,
+    compliance_key_last4 = excluded.compliance_key_last4,
+    granted_scopes = excluded.granted_scopes,
+    status = 'connected',
+    last_validated_at = now();
+
+  return v_id;
+end;
+$$;
+revoke all on function public.peek_upsert_compliance_connection(text,text,text,text,text[]) from public, anon, authenticated;
+grant execute on function public.peek_upsert_compliance_connection(text,text,text,text,text[]) to service_role;
+
+create or replace function public.peek_get_compliance_secret(p_org_id text, p_provider text)
+returns text
+language sql
+security definer
+set search_path = public, vault
+as $$
+  select ds.decrypted_secret
+  from public.compliance_connections cc
+  join vault.decrypted_secrets ds on ds.id = cc.vault_secret_id
+  where cc.org_id = p_org_id and cc.provider = p_provider and cc.status = 'connected';
+$$;
+revoke all on function public.peek_get_compliance_secret(text,text) from public, anon, authenticated;
+grant execute on function public.peek_get_compliance_secret(text,text) to service_role;

@@ -53,6 +53,12 @@ export const GovernanceCenterScreen: React.FC = () => {
       if (!req.status.includes('PII')) return false;
     } else if (logTypeFilter === 'model') {
       if (!req.status.includes('Policy')) return false;
+    } else if (logTypeFilter === 'injection') {
+      if (!req.status.includes('Prompt Injection')) return false;
+    } else if (logTypeFilter === 'secrets') {
+      if (!req.status.includes('Secret Leak')) return false;
+    } else if (logTypeFilter === 'claude-misuse') {
+      if (!req.status.includes('Claude Misuse')) return false;
     } else if (logTypeFilter === 'blocked') {
       if (!req.status.includes('Blocked')) return false;
     } else if (logTypeFilter === 'flagged') {
@@ -281,6 +287,9 @@ export const GovernanceCenterScreen: React.FC = () => {
                 <option value="all">All Gateway Activity</option>
                 <option value="pii">PII Leaks Only</option>
                 <option value="model">Model Restrictions Only</option>
+                <option value="injection">Prompt Injection Only</option>
+                <option value="secrets">Secret Leaks Only</option>
+                <option value="claude-misuse">Claude Misuse Only</option>
                 <option value="blocked">Blocked Requests Only</option>
                 <option value="flagged">Flagged Requests Only</option>
               </select>

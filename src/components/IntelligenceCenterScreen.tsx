@@ -1,12 +1,37 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { useAppState } from '../context/StateContext';
+import { supabase } from '../lib/supabase';
 
 export const IntelligenceCenterScreen: React.FC = () => {
   const { recommendations, applyRecommendation, dismissRecommendation, currentUserRole } = useAppState();
+  const [analyzing, setAnalyzing] = useState(false);
+  const [analysisResult, setAnalysisResult] = useState<{ ok: boolean; message: string } | null>(null);
 
   const activeRecs = recommendations.filter((r) => r.status === 'active');
   const appliedRecs = recommendations.filter((r) => r.status === 'applied');
   const totalSavings = activeRecs.reduce((sum, r) => sum + r.savings, 0);
+
+  const handleRunAnalysis = async () => {
+    setAnalyzing(true);
+    setAnalysisResult(null);
+    try {
+      const { data, error } = await supabase.functions.invoke('analyze-prompts', { body: {} });
+      if (error || data?.error) {
+        throw new Error(data?.error || error?.message || 'Analysis failed.');
+      }
+      const found = (data.findings || 0) + (data.anomalies || 0);
+      setAnalysisResult({
+        ok: true,
+        message: found > 0
+          ? `Analyzed ${data.analyzed} requests — ${data.findings} optimization finding(s), ${data.anomalies} volume anomaly(ies) added.`
+          : `Analyzed ${data.analyzed} requests (${data.candidates} high-token candidates) — no new issues found.`,
+      });
+    } catch (err) {
+      setAnalysisResult({ ok: false, message: err instanceof Error ? err.message : 'Unknown error' });
+    } finally {
+      setAnalyzing(false);
+    }
+  };
 
   return (
     <div className="space-y-6">
@@ -22,11 +47,43 @@ export const IntelligenceCenterScreen: React.FC = () => {
             Actionable recommendations to reduce cost, improve governance, and optimize model usage.
           </p>
         </div>
-        <div className="glass-card rounded-xl px-6 py-3 text-right">
-          <span className="text-[10px] font-bold text-outline uppercase tracking-wider">Potential Monthly Savings</span>
-          <p className="text-headline-md font-bold text-primary">${totalSavings.toLocaleString()}</p>
+        <div className="flex items-center gap-4">
+          {currentUserRole !== 'Viewer' && (
+            <button
+              onClick={handleRunAnalysis}
+              disabled={analyzing}
+              title="Samples recent high-token requests and asks Claude to identify optimization opportunities. Runs on demand; scheduled analysis coming soon."
+              className="flex items-center gap-2 bg-primary text-on-primary px-4 py-2.5 rounded-lg font-label-md text-label-md hover:opacity-90 disabled:opacity-50 transition-all"
+            >
+              {analyzing ? (
+                <>
+                  <span className="w-4 h-4 border-2 border-on-primary border-t-transparent rounded-full animate-spin" />
+                  Analyzing…
+                </>
+              ) : (
+                <>
+                  <span className="material-symbols-outlined text-[18px]">neurology</span>
+                  Run Prompt Analysis
+                </>
+              )}
+            </button>
+          )}
+          <div className="glass-card rounded-xl px-6 py-3 text-right">
+            <span className="text-[10px] font-bold text-outline uppercase tracking-wider">Potential Monthly Savings</span>
+            <p className="text-headline-md font-bold text-primary">${totalSavings.toLocaleString()}</p>
+          </div>
         </div>
       </header>
+
+      {analysisResult && (
+        <div className={`rounded-xl px-4 py-3 text-body-sm border ${
+          analysisResult.ok
+            ? 'bg-emerald-950/40 border-emerald-800/40 text-emerald-300'
+            : 'bg-rose-950/40 border-rose-800/40 text-rose-300'
+        }`}>
+          {analysisResult.message}
+        </div>
+      )}
 
       <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
         <div className="glass-card rounded-xl p-6">

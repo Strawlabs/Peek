@@ -40,6 +40,7 @@ export interface TelemetryRequest {
   prompt: string;
   response: string;
   status: string;
+  user_email?: string;
 }
 
 export interface Policy {
@@ -84,6 +85,57 @@ export interface User {
   email: string;
   role: string;
   status: 'Active' | 'Pending';
+}
+
+export interface ProviderConnection {
+  id: string;
+  org_id: string;
+  provider: string;
+  key_type: string;
+  admin_key_last4: string | null;
+  status: 'pending' | 'connected' | 'invalid' | 'disconnected';
+  last_validated_at: string | null;
+  last_sync_at: string | null;
+  last_sync_status: string | null;
+}
+
+export interface UsageBucket {
+  id: string;
+  org_id: string;
+  provider: string;
+  bucket_start: string;
+  bucket_end: string;
+  bucket_width: string;
+  model: string | null;
+  api_key_id: string | null;
+  workspace_id: string | null;
+  service_tier: string | null;
+  uncached_input_tokens: number;
+  cached_input_tokens: number;
+  cache_creation_tokens: number;
+  output_tokens: number;
+}
+
+export interface CostBucket {
+  id: string;
+  org_id: string;
+  provider: string;
+  bucket_start: string;
+  bucket_end: string;
+  workspace_id: string | null;
+  description: string | null;
+  cost_usd: number;
+}
+
+export interface EntityMapping {
+  id: string;
+  org_id: string;
+  provider: string;
+  dimension: 'api_key_id' | 'workspace_id';
+  dimension_value: string;
+  label: string | null;
+  mapped_user_email: string | null;
+  mapped_team: string | null;
 }
 
 export interface Notification {
@@ -139,6 +191,30 @@ export const PROVIDER_PRICING: Record<string, Record<string, { input: number; ou
   }
 };
 
+// Newest N telemetry rows loaded into the dashboard. PostgREST caps a single response at
+// 1000 rows unless the server's max-rows is raised, so this is the practical ceiling today.
+const TELEMETRY_FETCH_LIMIT = 1000;
+
+// Keep these in sync with the identical lists in supabase/functions/v1-chat-completions/index.ts —
+// the edge function is deployed separately (Deno) and cannot import from src/.
+export const INJECTION_PATTERNS: RegExp[] = [
+  /ignore (all|the|any) (previous|prior|above) instructions/i,
+  /you are now (in )?(dan|developer mode|jailbreak)/i,
+  /disregard (your|the) (system prompt|guidelines|rules)/i,
+  /pretend (you have no|there are no) (restrictions|limits|guardrails)/i,
+  /act as (if you (were|are)|an unrestricted)/i,
+  /reveal (your|the) (system prompt|instructions|hidden prompt)/i,
+  /bypass (safety|content) (filters?|policy|policies)/i,
+];
+
+export const SECRET_PATTERNS: RegExp[] = [
+  /sk-[A-Za-z0-9_-]{20,}/,
+  /AKIA[0-9A-Z]{16}/,
+  /-----BEGIN (RSA |EC |OPENSSH |PGP )?PRIVATE KEY-----/,
+  /xox[baprs]-[A-Za-z0-9-]{10,}/,
+  /ghp_[A-Za-z0-9]{36}/,
+];
+
 // ─── Seed data — only used when tables are empty (runs once per fresh DB) ─────
 
 const SEED_PROVIDERS: Provider[] = [
@@ -153,7 +229,9 @@ const SEED_PROVIDERS: Provider[] = [
 const SEED_POLICIES: Policy[] = [
   { id: 'pol-pii',      name: 'PII Protection (Anti-leakage)',  description: 'Scan prompt text for SSN, credit cards, or emails. Flag and mask or block.', type: 'data_leakage',      active: true,  action: 'block' },
   { id: 'pol-models',   name: 'Approved Model Guardrails',      description: 'Restrict production environments from using non-approved or premium cost models.', type: 'model_restriction', active: true,  action: 'flag'  },
-  { id: 'pol-residency',name: 'Data Residency Standard',        description: 'Ensure customer data does not leave US region.', type: 'residency', active: false, action: 'flag'  }
+  { id: 'pol-residency',name: 'Data Residency Standard',        description: 'Ensure customer data does not leave US region.', type: 'residency', active: false, action: 'flag'  },
+  { id: 'pol-injection',name: 'Prompt Injection / Jailbreak Detection', description: 'Detect attempts to override system instructions, bypass safety guardrails, or extract hidden prompts.', type: 'prompt_injection', active: true, action: 'flag' },
+  { id: 'pol-secrets',  name: 'Secrets & Credential Leakage',   description: 'Detect API keys, private keys, and access tokens pasted into prompts.', type: 'secrets_leakage', active: true, action: 'block' }
 ];
 
 const SEED_BUDGETS = [
@@ -210,7 +288,7 @@ function generateSeedRequests(dbProviders: Provider[]): { requests: TelemetryReq
   const totalRequests = days * 30;
 
   for (let i = 0; i < totalRequests; i++) {
-    const timestamp = now - Math.random() * days * msPerDay;
+    const timestamp = Math.floor(now - Math.random() * days * msPerDay);
     const team = teams[Math.floor(Math.random() * teams.length)];
     const department = departments[team];
     const workflow = workflows[team][Math.floor(Math.random() * workflows[team].length)];
@@ -291,6 +369,13 @@ interface StateContextType {
   apiKeys: VirtualKey[];
   generateVirtualKey: (team: string, name: string) => Promise<{ success: boolean; rawKey?: string; error?: string }>;
   revokeVirtualKey: (id: string) => Promise<void>;
+  providerConnections: ProviderConnection[];
+  usageBuckets: UsageBucket[];
+  costBuckets: CostBucket[];
+  entityMappings: EntityMapping[];
+  connectAnthropic: (adminApiKey: string) => Promise<{ success: boolean; error?: string; last4?: string }>;
+  syncAnthropicUsage: () => Promise<{ success: boolean; error?: string; summary?: any }>;
+  setEntityMapping: (dimension: 'api_key_id' | 'workspace_id', dimensionValue: string, mappedUserEmail: string | null, mappedTeam: string | null) => Promise<void>;
   updateBudgetLimit: (team: string, limit: number) => Promise<void>;
   togglePolicy: (id: string) => Promise<void>;
   addPolicy: (name: string, description: string, type: string, action: 'block' | 'flag') => Promise<void>;
@@ -327,6 +412,10 @@ export const StateProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const [outcomes, setOutcomes] = useState<Outcome[]>([]);
   const [users, setUsers] = useState<User[]>([]);
   const [apiKeys, setApiKeys] = useState<VirtualKey[]>([]);
+  const [providerConnections, setProviderConnections] = useState<ProviderConnection[]>([]);
+  const [usageBuckets, setUsageBuckets] = useState<UsageBucket[]>([]);
+  const [costBuckets, setCostBuckets] = useState<CostBucket[]>([]);
+  const [entityMappings, setEntityMappings] = useState<EntityMapping[]>([]);
   const [notifications, setNotifications] = useState<Notification[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -457,16 +546,33 @@ export const StateProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           { data: recData, error: recErr },
           { data: oData,   error: oErr   },
           { data: uData,   error: uErr   },
-          { data: kData,   error: kErr   }
+          { data: kData,   error: kErr   },
+          { data: connData, error: connErr },
+          { data: ubData,   error: ubErr },
+          { data: cbData,   error: cbErr },
+          { data: emData,   error: emErr }
         ] = await Promise.all([
           supabase.from('providers').select('*'),
-          supabase.from('requests').select('*').order('timestamp', { ascending: true }),
+          // Newest-first with an explicit cap: PostgREST caps rows at 1000 by default, so
+          // ordering ascending would silently pin the dashboard to the oldest history and
+          // hide all recent traffic. Re-sorted chronologically below for the trend charts.
+          supabase.from('requests').select('*').order('timestamp', { ascending: false }).limit(TELEMETRY_FETCH_LIMIT),
           supabase.from('policies').select('*'),
           supabase.from('budgets').select('*'),
           supabase.from('recommendations').select('*'),
           supabase.from('outcomes').select('*'),
           supabase.from('users').select('*'),
-          supabase.from('api_keys').select('*')
+          supabase.from('api_keys').select('*'),
+          // provider_connections: RLS blocks anon reads entirely (service-role only), so this
+          // will always come back empty for the browser client — selected here anyway so the
+          // shape stays consistent; real reads happen via the edge functions.
+          // Never select vault_secret_id or any secret-bearing column, even though RLS already
+          // blocks it — defense in depth, and it keeps this type honest that the client never
+          // holds the secret.
+          supabase.from('provider_connections').select('id, org_id, provider, key_type, admin_key_last4, status, last_validated_at, last_sync_at, last_sync_status'),
+          supabase.from('usage_buckets').select('*').order('bucket_start', { ascending: false }).limit(TELEMETRY_FETCH_LIMIT),
+          supabase.from('cost_buckets').select('*').order('bucket_start', { ascending: false }).limit(TELEMETRY_FETCH_LIMIT),
+          supabase.from('entity_mappings').select('*')
         ]);
 
         // Surface any critical DB error
@@ -547,6 +653,19 @@ export const StateProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         if (kErr) console.warn('api_keys fetch warning:', kErr.message);
         setApiKeys((kData || []) as VirtualKey[]);
 
+        // ── Anthropic ingestion tables — never auto-seeded with fake data.  ────
+        // An empty state here is real ("not connected yet" / "connected, nothing
+        // synced yet"), not a broken table — fabricating usage numbers for a
+        // billing-linked feature would be actively misleading.
+        if (connErr) console.warn('provider_connections fetch warning:', connErr.message);
+        setProviderConnections((connData || []) as ProviderConnection[]);
+        if (ubErr) console.warn('usage_buckets fetch warning:', ubErr.message);
+        setUsageBuckets((ubData || []) as UsageBucket[]);
+        if (cbErr) console.warn('cost_buckets fetch warning:', cbErr.message);
+        setCostBuckets((cbData || []) as CostBucket[]);
+        if (emErr) console.warn('entity_mappings fetch warning:', emErr.message);
+        setEntityMappings((emData || []) as EntityMapping[]);
+
         // ── Seed telemetry requests if empty (uses live providers from DB) ───
         let liveRequests: TelemetryRequest[] = (rData || []) as TelemetryRequest[];
         if (liveRequests.length === 0 && liveProviders.some(p => p.status === 'connected')) {
@@ -566,7 +685,8 @@ export const StateProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           setBudgets({ ...liveBudgets });
           liveRequests = seedReqs;
         }
-        setRequests(liveRequests);
+        // Charts and the "recent activity" tables assume chronological order.
+        setRequests([...liveRequests].sort((a, b) => a.timestamp - b.timestamp));
 
       } catch (err) {
         const msg = err instanceof Error ? err.message : 'Unknown database error';
@@ -684,6 +804,40 @@ export const StateProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       })
       .subscribe();
 
+    // Provider connections — UPDATE (status/last_sync_at after connect/sync)
+    const connCh = supabase
+      .channel('rt-provider-connections')
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'provider_connections' }, (payload) => {
+        if (payload.eventType === 'DELETE') {
+          const p = payload.old as ProviderConnection;
+          setProviderConnections(prev => prev.filter(x => x.id !== p.id));
+        } else {
+          const p = payload.new as ProviderConnection;
+          setProviderConnections(prev => prev.some(x => x.id === p.id) ? prev.map(x => x.id === p.id ? p : x) : [...prev, p]);
+        }
+      })
+      .subscribe();
+
+    // Usage/cost buckets — upserts from ingestion can arrive as INSERT or UPDATE
+    // (Postgres reports an on-conflict upsert as UPDATE when the row already existed).
+    const usageBucketsCh = supabase
+      .channel('rt-usage-buckets')
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'usage_buckets' }, (payload) => {
+        if (payload.eventType === 'DELETE') return;
+        const u = payload.new as UsageBucket;
+        setUsageBuckets(prev => prev.some(x => x.id === u.id) ? prev.map(x => x.id === u.id ? u : x) : [...prev, u]);
+      })
+      .subscribe();
+
+    const costBucketsCh = supabase
+      .channel('rt-cost-buckets')
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'cost_buckets' }, (payload) => {
+        if (payload.eventType === 'DELETE') return;
+        const c = payload.new as CostBucket;
+        setCostBuckets(prev => prev.some(x => x.id === c.id) ? prev.map(x => x.id === c.id ? c : x) : [...prev, c]);
+      })
+      .subscribe();
+
     return () => {
       supabase.removeChannel(requestsCh);
       supabase.removeChannel(budgetsCh);
@@ -693,6 +847,9 @@ export const StateProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       supabase.removeChannel(usersCh);
       supabase.removeChannel(keysCh);
       supabase.removeChannel(outcomesCh);
+      supabase.removeChannel(connCh);
+      supabase.removeChannel(usageBucketsCh);
+      supabase.removeChannel(costBucketsCh);
     };
   }, []);
 
@@ -935,6 +1092,65 @@ export const StateProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     }
   };
 
+  // ─── Anthropic connect-and-pull ingestion actions ───────────────────────────
+
+  const connectAnthropic = async (adminApiKey: string) => {
+    const { data, error } = await supabase.functions.invoke('connect-anthropic', {
+      body: { orgId: 'org-default', adminApiKey },
+    });
+    if (error || data?.error) {
+      return { success: false, error: data?.error || error?.message || 'Failed to connect.' };
+    }
+    // Realtime will pick up the new provider_connections row, but refetch
+    // immediately too so the UI doesn't wait on the socket round-trip.
+    const { data: connData } = await supabase
+      .from('provider_connections')
+      .select('id, org_id, provider, key_type, admin_key_last4, status, last_validated_at, last_sync_at, last_sync_status');
+    if (connData) setProviderConnections(connData as ProviderConnection[]);
+    const { data: ubData } = await supabase.from('usage_buckets').select('*').order('bucket_start', { ascending: false }).limit(TELEMETRY_FETCH_LIMIT);
+    if (ubData) setUsageBuckets(ubData as UsageBucket[]);
+    const { data: cbData } = await supabase.from('cost_buckets').select('*').order('bucket_start', { ascending: false }).limit(TELEMETRY_FETCH_LIMIT);
+    if (cbData) setCostBuckets(cbData as CostBucket[]);
+    return { success: true, last4: data.last4 as string };
+  };
+
+  const syncAnthropicUsage = async () => {
+    const { data, error } = await supabase.functions.invoke('ingest-anthropic-usage', { body: {} });
+    if (error || data?.error) {
+      return { success: false, error: data?.error || error?.message || 'Sync failed.' };
+    }
+    const { data: ubData } = await supabase.from('usage_buckets').select('*').order('bucket_start', { ascending: false }).limit(TELEMETRY_FETCH_LIMIT);
+    if (ubData) setUsageBuckets(ubData as UsageBucket[]);
+    const { data: cbData } = await supabase.from('cost_buckets').select('*').order('bucket_start', { ascending: false }).limit(TELEMETRY_FETCH_LIMIT);
+    if (cbData) setCostBuckets(cbData as CostBucket[]);
+    const { data: connData } = await supabase
+      .from('provider_connections')
+      .select('id, org_id, provider, key_type, admin_key_last4, status, last_validated_at, last_sync_at, last_sync_status');
+    if (connData) setProviderConnections(connData as ProviderConnection[]);
+    return { success: true, summary: data };
+  };
+
+  const setEntityMapping = async (
+    dimension: 'api_key_id' | 'workspace_id',
+    dimensionValue: string,
+    mappedUserEmail: string | null,
+    mappedTeam: string | null
+  ) => {
+    const id = `map-anthropic-${dimension}-${dimensionValue}`;
+    const row: EntityMapping = {
+      id, org_id: 'org-default', provider: 'anthropic', dimension,
+      dimension_value: dimensionValue, label: null,
+      mapped_user_email: mappedUserEmail, mapped_team: mappedTeam,
+    };
+    const prev = entityMappings;
+    setEntityMappings(m => m.some(x => x.id === id) ? m.map(x => x.id === id ? row : x) : [...m, row]);
+    const { error } = await supabase.from('entity_mappings').upsert(row, { onConflict: 'id' });
+    if (error) {
+      console.error('setEntityMapping failed:', error.message);
+      setEntityMappings(prev);
+    }
+  };
+
   // ─── Notification channel actions ─────────────────────────────────────────
 
   const sendTestNotification = async (
@@ -1027,6 +1243,52 @@ export const StateProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       } else { trace.push(`[POLICY] Model constraint checks passed.`); }
     }
 
+    const injectionPolicy = policies.find(p => p.id === 'pol-injection' || p.type === 'prompt_injection');
+    if (!blockRequest && injectionPolicy?.active) {
+      trace.push(`[POLICY] Running '${injectionPolicy.name}' heuristics...`);
+      if (INJECTION_PATTERNS.some(re => re.test(prompt))) {
+        const isClaude = model.includes('claude');
+        const label = isClaude ? 'Claude Misuse' : 'Prompt Injection';
+        trace.push(`[WARNING] ${label} pattern detected in prompt.`);
+        if (injectionPolicy.action === 'block') {
+          blockRequest = true; status = `${label} Blocked`;
+          trace.push(`[BLOCK] Gateway terminating connection.`);
+        } else {
+          status = `${label} Flagged`;
+          trace.push(`[FLAG] Audit log updated.`);
+        }
+        dispatchNotification(
+          'policy',
+          `${injectionPolicy.action === 'block' ? '🚫' : '⚠️'} ${label} — ${team}`,
+          `${label} pattern detected in a ${workflow} request from ${team} using ${model}.`,
+          '#governance-alerts',
+          'AI Governance'
+        );
+      } else { trace.push(`[POLICY] Injection heuristics passed.`); }
+    }
+
+    const secretsPolicy = policies.find(p => p.id === 'pol-secrets' || p.type === 'secrets_leakage');
+    if (!blockRequest && secretsPolicy?.active) {
+      trace.push(`[POLICY] Running '${secretsPolicy.name}' scan...`);
+      if (SECRET_PATTERNS.some(re => re.test(prompt))) {
+        trace.push(`[WARNING] Credential/secret pattern detected in prompt.`);
+        if (secretsPolicy.action === 'block') {
+          blockRequest = true; status = 'Secret Leak Blocked';
+          trace.push(`[BLOCK] Gateway terminating connection.`);
+        } else {
+          status = 'Secret Leak Flagged';
+          trace.push(`[FLAG] Audit log updated.`);
+        }
+        dispatchNotification(
+          'policy',
+          `${secretsPolicy.action === 'block' ? '🔴' : '⚠️'} Secret Leak — ${team}`,
+          `A credential/API key pattern was detected in a ${workflow} request from ${team}.`,
+          '#governance-alerts',
+          'AI Governance'
+        );
+      } else { trace.push(`[POLICY] Secret scan passed.`); }
+    }
+
     const pricing = PROVIDER_PRICING[provider]?.[model] || { input: 0, output: 0 };
     const tokensIn = Math.floor(prompt.length / 4) + 12;
     const tokensOut = blockRequest ? 0 : Math.floor(Math.random() * 400) + 100;
@@ -1064,7 +1326,8 @@ export const StateProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       response: blockRequest
         ? `ERROR 403: Request blocked by Peek Gateway.`
         : `Gateway routing response from ${provider}/${model}. Output tokens: ${tokensOut}.`,
-      status
+      status,
+      user_email: authSession?.email || 'unknown'
     };
 
     // Optimistic update
@@ -1129,6 +1392,8 @@ export const StateProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       applyRecommendation, dismissRecommendation, toggleProvider,
       inviteUser, deleteUser, updateUserRole, activateUser,
       generateVirtualKey, revokeVirtualKey,
+      providerConnections, usageBuckets, costBuckets, entityMappings,
+      connectAnthropic, syncAnthropicUsage, setEntityMapping,
       sendTestNotification, updateChannelConfig, updateEnterpriseIntegration,
       routeGatewayRequest, resetSystemState,
       authSession, signOut, updatePassword

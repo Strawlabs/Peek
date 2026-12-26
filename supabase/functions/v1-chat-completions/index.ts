@@ -10,7 +10,7 @@ declare const Deno: {
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
-  'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type, x-peek-team, x-peek-workflow, x-peek-customer',
+  'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type, x-peek-team, x-peek-workflow, x-peek-customer, x-peek-user',
   'Access-Control-Allow-Methods': 'POST, GET, OPTIONS',
 };
 
@@ -28,6 +28,26 @@ const PROVIDER_PRICING: Record<string, Record<string, { input: number; output: n
     'gemini-1.5-pro': { input: 1.25, output: 5.00 }
   }
 };
+
+// Keep these in sync with the identical lists in src/context/StateContext.tsx —
+// this function is deployed separately (Deno) and cannot import from src/.
+const INJECTION_PATTERNS: RegExp[] = [
+  /ignore (all|the|any) (previous|prior|above) instructions/i,
+  /you are now (in )?(dan|developer mode|jailbreak)/i,
+  /disregard (your|the) (system prompt|guidelines|rules)/i,
+  /pretend (you have no|there are no) (restrictions|limits|guardrails)/i,
+  /act as (if you (were|are)|an unrestricted)/i,
+  /reveal (your|the) (system prompt|instructions|hidden prompt)/i,
+  /bypass (safety|content) (filters?|policy|policies)/i,
+];
+
+const SECRET_PATTERNS: RegExp[] = [
+  /sk-[A-Za-z0-9_-]{20,}/,
+  /AKIA[0-9A-Z]{16}/,
+  /-----BEGIN (RSA |EC |OPENSSH |PGP )?PRIVATE KEY-----/,
+  /xox[baprs]-[A-Za-z0-9-]{10,}/,
+  /ghp_[A-Za-z0-9]{36}/,
+];
 
 const sha256Hex = async (value: string) => {
   const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(value));
@@ -79,6 +99,7 @@ Deno.serve(async (req: Request) => {
 
     const workflow = req.headers.get('X-Peek-Workflow') || 'API Gateway Proxy';
     const customer = req.headers.get('X-Peek-Customer') || 'Enterprise App';
+    const userEmail = req.headers.get('X-Peek-User') || 'unknown';
 
     // 2. Parse OpenAI Chat Completion request body
     const body = (await req.json().catch(() => ({}))) as any;
@@ -132,6 +153,35 @@ Deno.serve(async (req: Request) => {
       }
     }
 
+    // Check Prompt Injection / Jailbreak Policy (Claude-specific misuse gets its own label)
+    const injectionPolicy = dbPolicies?.find((p: any) => p.id === 'pol-injection' || p.type === 'prompt_injection');
+    if (!blockRequest && injectionPolicy) {
+      if (INJECTION_PATTERNS.some((re) => re.test(promptText))) {
+        const label = model.includes('claude') ? 'Claude Misuse' : 'Prompt Injection';
+        if (injectionPolicy.action === 'block') {
+          blockRequest = true;
+          status = `${label} Blocked`;
+          blockReason = `Gateway Blocked: ${label.toLowerCase()} pattern detected in prompt.`;
+        } else {
+          status = `${label} Flagged`;
+        }
+      }
+    }
+
+    // Check Secrets / Credential Leakage Policy
+    const secretsPolicy = dbPolicies?.find((p: any) => p.id === 'pol-secrets' || p.type === 'secrets_leakage');
+    if (!blockRequest && secretsPolicy) {
+      if (SECRET_PATTERNS.some((re) => re.test(promptText))) {
+        if (secretsPolicy.action === 'block') {
+          blockRequest = true;
+          status = 'Secret Leak Blocked';
+          blockReason = `Gateway Blocked: credential/secret pattern detected in prompt.`;
+        } else {
+          status = 'Secret Leak Flagged';
+        }
+      }
+    }
+
     // Handle Policy Rejection Immediately
     if (blockRequest) {
       const endTime = performance.now();
@@ -155,7 +205,8 @@ Deno.serve(async (req: Request) => {
         customer,
         prompt: promptText,
         response: `ERROR 403: ${blockReason}`,
-        status
+        status,
+        user_email: userEmail
       });
 
       return new Response(
@@ -175,8 +226,47 @@ Deno.serve(async (req: Request) => {
     let tokensIn = Math.floor(promptText.length / 4) + 12;
     let tokensOut = 150;
     const openaiKey = Deno.env.get('OPENAI_API_KEY');
+    const anthropicKey = Deno.env.get('ANTHROPIC_API_KEY');
 
-    if (openaiKey && !model.includes('claude') && !model.includes('gemini')) {
+    if (anthropicKey && model.includes('claude')) {
+      try {
+        const anthropicMessages = messages
+          .filter((m: any) => m.role !== 'system')
+          .map((m: any) => ({
+            role: m.role === 'assistant' ? 'assistant' : 'user',
+            content: typeof m.content === 'string' ? m.content : JSON.stringify(m.content),
+          }));
+        const systemMsg = messages.find((m: any) => m.role === 'system');
+
+        const upstreamRes = await fetch('https://api.anthropic.com/v1/messages', {
+          method: 'POST',
+          headers: {
+            'x-api-key': anthropicKey,
+            'anthropic-version': '2023-06-01',
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({
+            model,
+            max_tokens: body.max_tokens || 1024,
+            messages: anthropicMessages,
+            ...(systemMsg ? { system: systemMsg.content } : {}),
+          }),
+        });
+
+        const upstreamData = (await upstreamRes.json()) as any;
+
+        if (upstreamRes.ok) {
+          const textBlock = (upstreamData.content || []).find((b: any) => b.type === 'text');
+          responseText = textBlock?.text || '';
+          tokensIn = upstreamData.usage?.input_tokens || tokensIn;
+          tokensOut = upstreamData.usage?.output_tokens || tokensOut;
+        } else {
+          responseText = `Upstream Error: ${upstreamData.error?.message || 'Anthropic API Error'}`;
+        }
+      } catch (err: any) {
+        responseText = `Gateway Error forwarding to upstream: ${err.message}`;
+      }
+    } else if (openaiKey && !model.includes('claude') && !model.includes('gemini')) {
       try {
         const upstreamRes = await fetch('https://api.openai.com/v1/chat/completions', {
           method: 'POST',
@@ -244,7 +334,8 @@ Deno.serve(async (req: Request) => {
       customer,
       prompt: promptText,
       response: responseText,
-      status
+      status,
+      user_email: userEmail
     });
 
     // 6. Return OpenAI Standard Payload Format
