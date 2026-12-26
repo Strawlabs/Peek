@@ -152,10 +152,9 @@ export interface EnterpriseIntegration {
 
 export const PROVIDER_PRICING: Record<string, Record<string, { input: number; output: number }>> = {
   openai: {
-    'gpt-4o': { input: 5.00, output: 15.00 },
-    'gpt-4o-mini': { input: 0.15, output: 0.60 },
-    'gpt-3.5-turbo': { input: 0.50, output: 1.50 },
-    'o1-preview': { input: 15.00, output: 60.00 }
+    'gpt-6-luna': { input: 0.10, output: 0.50 },
+    'gpt-4o': { input: 2.50, output: 10.00 },
+    'gpt-4o-mini': { input: 0.15, output: 0.60 }
   },
   anthropic: {
     'claude-3-5-sonnet': { input: 3.00, output: 15.00 },
@@ -297,10 +296,8 @@ const NO_ORGANIZATION: Organization = { id: '', name: 'No organization', subscri
 
 export const DISCOVERABLE_MODELS: Record<string, ConnectedModel[]> = {
   openai: [
-    { id: 'gpt-4o', name: 'GPT-4o (Omni)', providerId: 'openai', providerName: 'OpenAI', status: 'Active', capabilities: ['Vision', 'Function Calling', 'Code', 'Audio'], contextWindow: '128,000 tokens', maxOutputTokens: '4,096 tokens', pricingPrompt: '$5.00 / 1M tokens', pricingCompletion: '$15.00 / 1M tokens' },
+    { id: 'gpt-4o', name: 'GPT-4o (Omni)', providerId: 'openai', providerName: 'OpenAI', status: 'Active', capabilities: ['Vision', 'Function Calling', 'Code', 'Audio'], contextWindow: '128,000 tokens', maxOutputTokens: '4,096 tokens', pricingPrompt: '$2.50 / 1M tokens', pricingCompletion: '$10.00 / 1M tokens' },
     { id: 'gpt-4o-mini', name: 'GPT-4o Mini', providerId: 'openai', providerName: 'OpenAI', status: 'Active', capabilities: ['Vision', 'Function Calling', 'Code'], contextWindow: '128,000 tokens', maxOutputTokens: '16,384 tokens', pricingPrompt: '$0.15 / 1M tokens', pricingCompletion: '$0.60 / 1M tokens' },
-    { id: 'gpt-3.5-turbo', name: 'GPT-3.5 Turbo', providerId: 'openai', providerName: 'OpenAI', status: 'Active', capabilities: ['Function Calling', 'Code'], contextWindow: '16,385 tokens', maxOutputTokens: '4,096 tokens', pricingPrompt: '$0.50 / 1M tokens', pricingCompletion: '$1.50 / 1M tokens' },
-    { id: 'o1-preview', name: 'o1-preview (Reasoning)', providerId: 'openai', providerName: 'OpenAI', status: 'Beta', capabilities: ['Reasoning', 'Code'], contextWindow: '128,000 tokens', maxOutputTokens: '32,768 tokens', pricingPrompt: '$15.00 / 1M tokens', pricingCompletion: '$60.00 / 1M tokens' },
   ],
   anthropic: [
     { id: 'claude-3-5-sonnet', name: 'Claude 3.5 Sonnet', providerId: 'anthropic', providerName: 'Anthropic', status: 'Active', capabilities: ['Vision', 'Function Calling', 'Code'], contextWindow: '200,000 tokens', maxOutputTokens: '8,192 tokens', pricingPrompt: '$3.00 / 1M tokens', pricingCompletion: '$15.00 / 1M tokens' },

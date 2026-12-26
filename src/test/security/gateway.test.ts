@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { costOf, forwardChat, parseChatRequest, type Parsed } from '../../../supabase/functions/_shared/gateway';
+import { OPENAI_RATES, costOf, forwardChat, parseChatRequest, type Parsed } from '../../../supabase/functions/_shared/gateway';
 
 const body = { model: 'gpt-4o-mini', messages: [{ role: 'user', content: 'hi' }] };
 const parsed = () => parseChatRequest(body) as Extract<Parsed, { ok: true }>;
@@ -48,5 +48,24 @@ describe('forwardChat', () => {
     expect(await forwardChat(parsed(), 'k', boom(new DOMException('x', 'TimeoutError')))).toMatchObject({ ok: false, status: 504 });
   });
 
-  it('has no minimum charge', () => expect(costOf(1, 1, { input: 0.15, output: 0.6 })).toBe(0.000001));
+  it('has no minimum charge', () => expect(costOf(1, 1, { input: 0.15, cachedInput: 0.075, output: 0.6 })).toBe(0.000001));
+
+  it('prices each listed model at its published rate', () => {
+    const cost = (m: string, i: number, o: number, c?: number) => costOf(i, o, OPENAI_RATES[m], c);
+    expect(cost('gpt-4o', 1_000_000, 1_000_000)).toBe(12.5);
+    expect(cost('gpt-4o-mini', 1_000_000, 1_000_000)).toBe(0.75);
+    expect(cost('gpt-6-luna', 200_000, 100_000)).toBe(0.07);
+    // Above 272,000 prompt tokens the whole request costs more.
+    expect(cost('gpt-6-luna', 272_000, 0)).toBe(0.0272);
+    expect(cost('gpt-6-luna', 272_001, 100_000)).toBe(0.1294);
+  });
+
+  it('prices cached prompt tokens at the cached rate', async () => {
+    const data = { id: 'x', usage: { prompt_tokens: 1000, completion_tokens: 0, prompt_tokens_details: { cached_tokens: 800 } } };
+    expect(await forwardChat(parsed(), 'k', answer(data))).toMatchObject({ usage: { tokensIn: 1000, cost: 0.00009 } });
+  });
+
+  it('refuses models OpenAI has shut down', () => {
+    for (const model of ['gpt-3.5-turbo', 'o1-preview']) expect(parseChatRequest({ ...body, model })).toMatchObject({ ok: false, status: 400 });
+  });
 });

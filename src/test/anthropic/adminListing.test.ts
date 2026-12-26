@@ -78,7 +78,7 @@ describe('probing the listings', () => {
 });
 
 describe('pullAdminListing', () => {
-  it('reads every key (all statuses) and every workspace, archived included, across pages', async () => {
+  it('reads every key (all statuses) and every workspace, default and archived included, across pages', async () => {
     const { impl, calls } = mockFetch();
     const c = new AnthropicAdminClient({ credential: { type: 'api_key', value: 'sk-ant-admin01-demo-console' }, baseUrl: 'https://mock.anthropic.test', fetchImpl: impl, sleep: async () => {} });
     const l = await pullAdminListing(c, { keys: true, workspaces: true });
@@ -89,11 +89,11 @@ describe('pullAdminListing', () => {
     ]);
     expect(l.keys?.[0].expires_at).toBe('2026-12-16T12:00:00.000Z');
     expect(l.workspaces?.map((w) => [w.id, w.archived_at])).toEqual([
-      ['wrkspc_01PLATFORM', null], ['wrkspc_01RESEARCH', null], ['wrkspc_01OLD', '2026-06-30T00:00:00.000Z'],
+      ['wrkspc_01DEFAULT', null], ['wrkspc_01PLATFORM', null], ['wrkspc_01RESEARCH', null], ['wrkspc_01OLD', '2026-06-30T00:00:00.000Z'],
     ]);
-    expect(calls.find((u) => u.includes('/workspaces'))).toContain('include_archived=true');
+    expect(calls.find((u) => u.includes('/workspaces'))).toMatch(/include_archived=true.*include_default=true/);
     expect(calls.find((u) => u.includes('/api_keys'))).not.toContain('status=');
-    expect(l.runs.map((r) => [r.adapter, r.status, r.rows_read])).toEqual([['admin_workspaces', 'ok', 3], ['admin_api_keys', 'ok', 3]]);
+    expect(l.runs.map((r) => [r.adapter, r.status, r.rows_read])).toEqual([['admin_workspaces', 'ok', 4], ['admin_api_keys', 'ok', 3]]);
   });
 
   it('follows after_id pages', async () => {
@@ -115,7 +115,7 @@ describe('pullAdminListing', () => {
       url.includes('/api_keys') ? new Response(JSON.stringify({ type: 'error', error: { type: 'permission_error', message: 'no' } }), { status: 403 }) : null).impl),
     { keys: true, workspaces: true });
     expect(l.keys).toBeNull();
-    expect(l.workspaces).toHaveLength(3);
+    expect(l.workspaces).toHaveLength(4);
     expect(l.runs.find((r) => r.adapter === 'admin_api_keys')).toMatchObject({ status: 'failed', error: { kind: 'forbidden', status: 403 } });
   });
 

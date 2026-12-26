@@ -68,8 +68,9 @@ Deno.serve(async (req: Request) => {
       return json({ error: 'Authentication required' }, 401);
     }
 
-    const { email, name, role, org_id, redirectTo } = (await req.json()) as InviteRequest;
-    if (!email || !name || !role || !org_id) {
+    const body = (await req.json().catch(() => null)) as Partial<Record<keyof InviteRequest, unknown>> | null;
+    const { email, name, role, org_id, redirectTo } = (body ?? {}) as InviteRequest;
+    if (![email, name, role, org_id].every((v) => typeof v === 'string' && v)) {
       return json({ error: 'email, name, role and org_id are required' }, 400);
     }
     if (!EMAIL_RE.test(email) || name.length > 120 || role.length > 60) {
@@ -96,7 +97,7 @@ Deno.serve(async (req: Request) => {
     // Redirect only to this app's configured site, or a same-origin path under it.
     const siteUrl = Deno.env.get('SITE_URL') || Deno.env.get('PUBLIC_SITE_URL') || 'http://localhost:5173';
     let finalRedirectTo = `${siteUrl.replace(/\/$/, '')}/`;
-    if (redirectTo) {
+    if (typeof redirectTo === 'string' && redirectTo) {
       try {
         if (new URL(redirectTo).origin === new URL(siteUrl).origin) finalRedirectTo = redirectTo;
       } catch {

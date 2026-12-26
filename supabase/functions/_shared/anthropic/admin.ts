@@ -11,7 +11,9 @@
 //     expires_at (nullable: never expires), principal (nullable),
 //     scope {type workspace, workspace_id} | {type organization}.
 //   https://platform.claude.com/docs/en/api/admin/workspaces/list
-//     GET /v1/organizations/workspaces limit 1..1000, after_id, include_archived (default false).
+//     GET /v1/organizations/workspaces limit 1..1000, after_id, include_archived and
+//     include_default (both default false). Checked again 2026-12-26: usage reports
+//     the default workspace by its real id, so its name is worth listing.
 //     Object: id, type "workspace", name, created_at, archived_at (nullable), ...
 //   Pages: { data, has_more, first_id, last_id }.
 //
@@ -103,7 +105,7 @@ export async function probeAdminListing(client: AnthropicAdminClient): Promise<C
 
 /**
  * Every key (all statuses: archived and expired keys may still carry cost)
- * and every workspace, archived included. A list that could not be read is
+ * and every workspace, the default and archived ones included. A list that could not be read is
  * null, so the database leaves the previous listing as it was.
  */
 export async function pullAdminListing(client: AnthropicAdminClient, which: { keys: boolean; workspaces: boolean }): Promise<{
@@ -114,7 +116,7 @@ export async function pullAdminListing(client: AnthropicAdminClient, which: { ke
   let workspaces: WorkspaceRow[] | null = null;
   if (which.workspaces) {
     try {
-      const r = await client.getAll<ApiWorkspace>('/v1/organizations/workspaces', { limit: 1000, include_archived: 'true' });
+      const r = await client.getAll<ApiWorkspace>('/v1/organizations/workspaces', { limit: 1000, include_archived: 'true', include_default: 'true' });
       workspaces = r.rows.map(workspaceRow);
       runs.push({ adapter: 'admin_workspaces', status: 'ok', pages: r.pages, rows_read: r.rows.length, error: null });
     } catch (e) {

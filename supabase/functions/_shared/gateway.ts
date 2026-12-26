@@ -7,14 +7,26 @@
  */
 import { redactSecrets } from './redact.ts';
 
-export interface Rate { input: number; output: number }
+export interface Rate {
+  input: number; output: number;
+  /** Prompt tokens the provider served from its cache. */
+  cachedInput: number;
+  /** Above this many prompt tokens, the whole request costs more. */
+  long?: { above: number; input: number; output: number; cachedInput: number };
+}
 
-/** USD per million tokens. A model that is not listed is refused, not guessed. */
+/**
+ * USD per million tokens, OpenAI's standard tier, checked 2026-12-26:
+ *   https://developers.openai.com/api/docs/pricing
+ *   https://developers.openai.com/api/docs/deprecations
+ * A model that is not listed is refused, not guessed. gpt-4o and gpt-4o-mini
+ * shut down on 2027-01-14, and OpenAI names gpt-6-luna as the replacement for
+ * both: remove them then. gpt-3.5-turbo and o1-preview are already gone.
+ */
 export const OPENAI_RATES: Record<string, Rate> = {
-  'gpt-4o': { input: 5.0, output: 15.0 },
-  'gpt-4o-mini': { input: 0.15, output: 0.6 },
-  'gpt-3.5-turbo': { input: 0.5, output: 1.5 },
-  'o1-preview': { input: 15.0, output: 60.0 },
+  'gpt-6-luna': { input: 0.1, cachedInput: 0.01, output: 0.5, long: { above: 272_000, input: 0.2, cachedInput: 0.02, output: 0.75 } },
+  'gpt-4o': { input: 2.5, cachedInput: 1.25, output: 10.0 },
+  'gpt-4o-mini': { input: 0.15, cachedInput: 0.075, output: 0.6 },
 };
 
 export interface ChatRequest { model: string; messages: { role: string; content: unknown }[]; [k: string]: unknown }
@@ -46,8 +58,11 @@ export function promptTextOf(body: ChatRequest): string {
   return body.messages.map(m => (typeof m.content === 'string' ? m.content : JSON.stringify(m.content ?? ''))).join('\n');
 }
 
-export function costOf(tokensIn: number, tokensOut: number, rate: Rate): number {
-  return Number(((tokensIn * rate.input + tokensOut * rate.output) / 1_000_000).toFixed(6));
+/** tokensIn includes the cached tokens, as in the provider's prompt_tokens. */
+export function costOf(tokensIn: number, tokensOut: number, rate: Rate, cachedIn = 0): number {
+  const r = rate.long && tokensIn > rate.long.above ? rate.long : rate;
+  const cached = Math.min(cachedIn, tokensIn);
+  return Number((((tokensIn - cached) * r.input + cached * r.cachedInput + tokensOut * r.output) / 1_000_000).toFixed(6));
 }
 
 const isCount = (n: unknown): n is number => typeof n === 'number' && Number.isInteger(n) && n >= 0;
@@ -86,9 +101,10 @@ export async function forwardChat(
   }
   if (!data || typeof data !== 'object') return fail(502, 'peek_upstream_error', 'The provider sent an unreadable answer.');
 
-  const u = (data as { usage?: { prompt_tokens?: unknown; completion_tokens?: unknown } }).usage;
+  const u = (data as { usage?: { prompt_tokens?: unknown; completion_tokens?: unknown; prompt_tokens_details?: { cached_tokens?: unknown } | null } }).usage;
+  const cached = u?.prompt_tokens_details?.cached_tokens;
   const usage = u && isCount(u.prompt_tokens) && isCount(u.completion_tokens)
-    ? { tokensIn: u.prompt_tokens, tokensOut: u.completion_tokens, cost: costOf(u.prompt_tokens, u.completion_tokens, req.rate) }
+    ? { tokensIn: u.prompt_tokens, tokensOut: u.completion_tokens, cost: costOf(u.prompt_tokens, u.completion_tokens, req.rate, isCount(cached) ? cached : 0) }
     : null;
   return { ok: true, data: data as Record<string, unknown>, usage };
 }
