@@ -232,6 +232,8 @@ Removed on 2026-12-26. Each of these showed invented results as if they were rea
 | Cost forecast report, scheduled reports, the report progress bar | +8% a month, "$7,500" of savings, made-up history; schedules were kept in one browser and never ran |
 | Settings, "US-East (Virginia)", subscription plans | Switches with no effect, a region nobody has chosen, and a plan stored only in the browser |
 
+**Hidden for launch:** Spend analytics, Reports, Governance, Gateway keys and the Overview's gateway section. The switch is `GATEWAY_SCREENS_ENABLED` in `src/lib/features.ts`. The code and data are kept.
+
 What stays is real: gateway keys, policies, budgets, spend analytics, and three reports on recorded gateway requests.
 
 Known limits:

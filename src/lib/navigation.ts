@@ -3,6 +3,7 @@ import {
   LayoutDashboard, Rocket, FileCheck2, Gauge, Upload, Plug, Link2, ChartColumn, PiggyBank, FileText,
   ShieldCheck, Scale, FileBarChart2, KeyRound, Users, Building2,
 } from 'lucide-react';
+import { GATEWAY_SCREENS, GATEWAY_SCREENS_ENABLED } from './features';
 import { canAdminister, type MemberRole } from './security';
 
 // One navigation model for the sidebar and the command palette, so both apply
@@ -11,7 +12,7 @@ import { canAdminister, type MemberRole } from './security';
 export interface NavItem { id: string; name: string; icon: LucideIcon; keywords?: string }
 export interface NavGroup { id: string; label: string | null; items: NavItem[]; collapsible?: boolean }
 
-export function getNavGroups(userRole: string, memberRole: MemberRole | null | undefined): NavGroup[] {
+export function getNavGroups(userRole: string, memberRole: MemberRole | null | undefined, gateway = GATEWAY_SCREENS_ENABLED): NavGroup[] {
   const isViewer = userRole === 'Viewer';
   // Uploads and provider connections are owner/admin only; spend verification is for every member.
   const dataAdmin = canAdminister(memberRole);
@@ -61,7 +62,9 @@ export function getNavGroups(userRole: string, memberRole: MemberRole | null | u
       ],
     },
   ];
-  return groups.filter((g) => g.items.length > 0);
+  return groups
+    .map((g) => (gateway ? g : { ...g, items: g.items.filter((i) => !GATEWAY_SCREENS.includes(i.id)) }))
+    .filter((g) => g.items.length > 0);
 }
 
 export function findNavItem(groups: NavGroup[], id: string): { group: NavGroup; item: NavItem } | null {

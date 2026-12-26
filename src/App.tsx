@@ -27,6 +27,7 @@ import { landingScreen } from './lib/onboarding';
 import { canAdminister } from './lib/security';
 import { CommandPalette, type PaletteAction } from './components/CommandPalette';
 import { getNavGroups } from './lib/navigation';
+import { GATEWAY_SCREENS, GATEWAY_SCREENS_ENABLED } from './lib/features';
 import { useTheme } from './lib/theme';
 
 import { useAppState } from './context/StateContext';
@@ -264,6 +265,7 @@ function AppShell() {
   }
 
   const renderScreen = () => {
+    if (!GATEWAY_SCREENS_ENABLED && GATEWAY_SCREENS.includes(currentScreen)) return <OverviewScreen setScreen={setScreen} />;
     // Role-based Route Protection
     if (currentUserRole === 'Viewer' && (currentScreen === 'integrations' || currentScreen === 'users' || currentScreen === 'orgs')) {
       return <OverviewScreen setScreen={setScreen} />;

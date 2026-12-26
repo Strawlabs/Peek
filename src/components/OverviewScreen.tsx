@@ -7,6 +7,7 @@ import {
 import { useAppState } from '../context/StateContext';
 import { supabase } from '../lib/supabase';
 import { canAdminister } from '../lib/security';
+import { GATEWAY_SCREENS_ENABLED } from '../lib/features';
 import { formatMoney, formatPct, formatPeriod, type Money } from '../lib/format';
 import { EmptyState, LoadingRows, Meter, Metric, PageHeader, Panel, ShareBar, StatusBadge } from './ui';
 import { btn, table } from './ui/styles';
@@ -185,7 +186,7 @@ export const OverviewScreen: React.FC<OverviewScreenProps> = ({ setScreen }) => 
         </Panel>
       )}
 
-      {requests.length === 0 ? (
+      {GATEWAY_SCREENS_ENABLED && (requests.length === 0 ? (
         <p className="flex items-center gap-2 text-body-sm text-on-surface-variant">
           <Radio aria-hidden className="size-4 shrink-0" />
           Live gateway telemetry appears here once requests go through the Peek proxy.
@@ -281,7 +282,7 @@ export const OverviewScreen: React.FC<OverviewScreenProps> = ({ setScreen }) => 
       </section>
 
       <RiskAlertsPanel requests={filteredRequests} setScreen={setScreen} />
-      </>)}
+      </>))}
     </div>
   );
 };

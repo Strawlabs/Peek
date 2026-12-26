@@ -85,7 +85,7 @@ export const LoginScreen: React.FC = () => {
           </div>
           <h1 className="font-headline-lg text-headline-lg text-on-surface mb-1 font-bold tracking-tight">Welcome to Peek</h1>
           <p className="text-body-md text-on-surface-variant">
-            {isSignUp ? "Create your Enterprise AI Gateway account" : "Sign in to access your Enterprise AI Gateway"}
+            {isSignUp ? "Create your Peek account" : "Sign in to Peek"}
           </p>
         </div>
 
