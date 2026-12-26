@@ -5,7 +5,6 @@ import {
   isMemberRole,
   memberRoleToUiRole,
   pickCurrentOrg,
-  stripSecrets,
 } from '../lib/security';
 
 describe('memberRoleToUiRole', () => {
@@ -47,22 +46,6 @@ describe('pickCurrentOrg', () => {
 
   it('returns null when the user has no memberships', () => {
     expect(pickCurrentOrg([], 'org-default')).toBeNull();
-  });
-});
-
-describe('stripSecrets', () => {
-  it('removes credential-like fields and keeps the rest', () => {
-    const cleaned = stripSecrets({
-      apiKey: 'dd-123',
-      apiToken: 'jira-123',
-      password: 'pw',
-      routingKey: 'rk',
-      webhookUrl: 'https://hooks.slack.com/services/x',
-      site: 'datadoghq.com',
-      email: 'ops@example.com',
-      targetChannel: '#alerts',
-    });
-    expect(cleaned).toEqual({ site: 'datadoghq.com', email: 'ops@example.com', targetChannel: '#alerts' });
   });
 });
 

@@ -1,21 +1,16 @@
 import { useState, useEffect, useMemo, useCallback } from 'react';
-import { Bot, Moon, Sun, LogOut, RefreshCw, CloudOff } from 'lucide-react';
+import { Moon, Sun, LogOut, RefreshCw, CloudOff } from 'lucide-react';
 import type { EmailOtpType } from '@supabase/supabase-js';
 import { StateProvider } from './context/StateContext';
 import { Header } from './components/Header';
 import { Sidebar } from './components/Sidebar';
-import { AskPeekDrawer } from './components/AskPeekDrawer';
 import { OverviewScreen } from './components/OverviewScreen';
 import { SpendAnalyticsScreen } from './components/SpendAnalyticsScreen';
 import { GovernanceCenterScreen } from './components/GovernanceCenterScreen';
 import { SavingsScreen } from './components/SavingsScreen';
-import { TokenBenefitScreen } from './components/TokenBenefitScreen';
-import { ProxyPlaygroundScreen } from './components/ProxyPlaygroundScreen';
 import { UsersScreen } from './components/UsersScreen';
-import { SettingsScreen } from './components/SettingsScreen';
 import { ReportsScreen } from './components/ReportsScreen';
-import { IntegrationsScreen } from './components/IntegrationsScreen';
-import { ConnectedModelsInventoryScreen } from './components/ConnectedModelsInventoryScreen';
+import { GatewayKeysScreen } from './components/GatewayKeysScreen';
 import { OrganizationManagementScreen } from './components/OrganizationManagementScreen';
 import { LoginScreen } from './components/LoginScreen';
 import { PilotImportScreen } from './components/PilotImportScreen';
@@ -157,14 +152,12 @@ function AppShell() {
   const landing = !!authSession && !!orgId && nav?.key !== navKey;
   const currentScreen = nav && !landing ? nav.screen : reportLinked ? 'finops-report' : 'overview';
   const setScreen = useCallback((screen: string) => setNav({ key: navKey, screen }), [navKey]);
-  const [copilotOpen, setCopilotOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [showSetPassword, setShowSetPassword] = useState(false);
   const { theme, toggle: toggleTheme } = useTheme();
   const navGroups = useMemo(() => getNavGroups(currentUserRole, currentMemberRole), [currentUserRole, currentMemberRole]);
   const paletteActions = useMemo<PaletteAction[]>(() => [
-    { id: 'ask', name: 'Ask Peek', icon: Bot, keywords: 'copilot chat assistant', run: () => setCopilotOpen(true) },
     { id: 'theme', name: theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme', icon: theme === 'dark' ? Sun : Moon, keywords: 'theme dark light appearance', run: toggleTheme },
     { id: 'signout', name: 'Sign out', icon: LogOut, keywords: 'logout', run: () => { void signOut(); } },
   ], [theme, toggleTheme, signOut]);
@@ -287,9 +280,7 @@ function AppShell() {
       case 'spend': return <SpendAnalyticsScreen />;
       case 'governance': return <GovernanceCenterScreen />;
       case 'intelligence': return <SavingsScreen setScreen={setScreen} />;
-      case 'models': return <ConnectedModelsInventoryScreen />;
-      case 'tba': return <TokenBenefitScreen />;
-      case 'reports': return <ReportsScreen />;
+      case 'reports': return <ReportsScreen setScreen={setScreen} />;
       case 'pilot-import': return <PilotImportScreen setScreen={setScreen} />;
       case 'anthropic-connect': return <AnthropicConnectScreen setScreen={setScreen} />;
       case 'bindings': return <BindingsScreen />;
@@ -297,11 +288,9 @@ function AppShell() {
       case 'pilot-report': return <PilotReportScreen setScreen={setScreen} />;
       case 'finops-report': return <FinopsReportScreen setScreen={setScreen} />;
       case 'spend-view': return <SpendViewScreen setScreen={setScreen} />;
-      case 'integrations': return <IntegrationsScreen />;
-      case 'sandbox': return <ProxyPlaygroundScreen />;
+      case 'integrations': return <GatewayKeysScreen />;
       case 'users': return <UsersScreen />;
       case 'orgs': return <OrganizationManagementScreen />;
-      case 'settings': return <SettingsScreen />;
       default: return <OverviewScreen setScreen={setScreen} />;
     }
   };
@@ -320,8 +309,6 @@ function AppShell() {
   return (
     <div className="flex flex-col h-screen overflow-hidden bg-background">
       <Header
-        setScreen={setScreen}
-        toggleCopilotDrawer={() => setCopilotOpen((o) => !o)}
         onMenuToggle={() => setMobileNavOpen((o) => !o)}
         onOpenPalette={() => setPaletteOpen(true)}
         theme={theme}
@@ -337,13 +324,8 @@ function AppShell() {
 
       {/* Main content — shifts right of sidebar only on lg+; scrolls independently */}
       <main id="main" className="lg:ml-60 pt-14 flex-1 overflow-y-auto">
-        {/* Copilot drawer shifts content on large screens; on small it overlays */}
-        <div
-          className={`transition-all duration-300 ${copilotOpen ? 'lg:mr-[500px]' : ''}`}
-        >
-          <div className="px-4 py-6 md:px-8 md:py-8 max-w-[1280px] mx-auto pb-16">
-            {renderScreen()}
-          </div>
+        <div className="px-4 py-6 md:px-8 md:py-8 max-w-[1280px] mx-auto pb-16">
+          {renderScreen()}
         </div>
       </main>
 
@@ -354,9 +336,6 @@ function AppShell() {
         setScreen={setScreen}
         actions={paletteActions}
       />
-
-      {/* Copilot drawer */}
-      <AskPeekDrawer isOpen={copilotOpen} onClose={() => setCopilotOpen(false)} />
 
       {/* Set Password Modal */}
       {showSetPassword && (

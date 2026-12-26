@@ -12,7 +12,6 @@ export const REPORT_TITLES: Record<string, string> = {
   exec: 'Executive Summary Report',
   spend: 'Detailed Spend Report',
   gov: 'Governance Compliance Report',
-  forecast: 'Cost Forecast Report',
 };
 
 const escapeHtml = (s: string) => s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);

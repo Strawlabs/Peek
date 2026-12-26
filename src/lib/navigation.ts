@@ -1,7 +1,7 @@
 import type { LucideIcon } from 'lucide-react';
 import {
-  LayoutDashboard, Rocket, FileCheck2, Gauge, Upload, Plug, Link2, ChartColumn, Coins, PiggyBank, FileText,
-  ShieldCheck, Scale, FileBarChart2, Boxes, Puzzle, SquareTerminal, Users, Building2, Settings,
+  LayoutDashboard, Rocket, FileCheck2, Gauge, Upload, Plug, Link2, ChartColumn, PiggyBank, FileText,
+  ShieldCheck, Scale, FileBarChart2, KeyRound, Users, Building2,
 } from 'lucide-react';
 import { canAdminister, type MemberRole } from './security';
 
@@ -42,7 +42,6 @@ export function getNavGroups(userRole: string, memberRole: MemberRole | null | u
     {
       id: 'analyze', label: 'Analyze', items: [
         { id: 'spend', name: 'Spend analytics', icon: ChartColumn, keywords: 'ai spend cost' },
-        { id: 'tba', name: 'Token benefit', icon: Coins, keywords: 'token benefit analysis roi' },
         { id: 'intelligence', name: 'Savings', icon: PiggyBank, keywords: 'savings optimization recommendations batch caching cheaper model unowned intelligence' },
         { id: 'reports', name: 'Reports', icon: FileText, keywords: 'reports center export email' },
       ],
@@ -50,18 +49,15 @@ export function getNavGroups(userRole: string, memberRole: MemberRole | null | u
     {
       id: 'govern', label: 'Govern', items: [
         { id: 'governance', name: 'Governance', icon: ShieldCheck, keywords: 'policies audit budgets' },
-        { id: 'models', name: 'Connected models', icon: Boxes, keywords: 'inventory providers' },
-        ...(isViewer ? [] : [{ id: 'integrations', name: 'Integrations', icon: Puzzle, keywords: 'slack keys virtual' }]),
+        ...(isViewer ? [] : [{ id: 'integrations', name: 'Gateway keys', icon: KeyRound, keywords: 'virtual api keys proxy integrations' }]),
       ],
     },
     {
       id: 'admin', label: 'Admin', collapsible: true, items: [
-        { id: 'sandbox', name: 'Proxy playground', icon: SquareTerminal, keywords: 'simulation gateway test' },
         ...(isViewer ? [] : [
           { id: 'users', name: 'Users & roles', icon: Users, keywords: 'permissions invite' },
           { id: 'orgs', name: 'Organizations', icon: Building2, keywords: 'tenants' },
         ]),
-        { id: 'settings', name: 'Settings', icon: Settings, keywords: 'organization account' },
       ],
     },
   ];

@@ -1,4 +1,4 @@
-// Reports screen "Run now" by email (W5.5 security pass).
+// Reports screen "Email a link" (W5.5 security pass).
 //
 // Before W5.5 this function sent any HTML the caller described, with figures
 // and a caller-chosen link, to any address, to anyone holding the public anon
@@ -10,7 +10,7 @@
 //     title and PEEK_APP_URL; no figures, nothing else from the request;
 //   * provider errors are not echoed back, and the send is audited.
 //
-// POST { org_id, report_id: 'exec' | 'spend' | 'gov' | 'forecast', to }
+// POST { org_id, report_id: 'exec' | 'spend' | 'gov', to }
 // Settings: PEEK_APP_URL, RESEND_API_KEY, REPORT_EMAIL_FROM (provider not
 // chosen yet; without them nothing is sent and the reason is returned).
 

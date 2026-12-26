@@ -137,12 +137,6 @@ export const Sidebar: React.FC<SidebarProps> = ({ currentScreen, setScreen, mobi
           })}
         </nav>
 
-        <div className="shrink-0 border-t border-outline-variant px-5 py-3">
-          <div className="flex items-center gap-2 text-label-sm text-on-surface-variant">
-            <span aria-hidden className="size-1.5 rounded-full bg-positive" />
-            Data residency · US-East (Virginia)
-          </div>
-        </div>
       </aside>
     </>
   );

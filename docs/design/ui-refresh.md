@@ -137,10 +137,10 @@ These live in `src/components/ui/` (shared class strings in `styles.ts`).
   - **Admin:** collapsed unless you are on one of its pages
 
   32px rows, Lucide line icons at 16px, sentence-case labels. Arrow keys move between items; Esc closes it on mobile. One model (`src/lib/navigation.ts`) feeds both the sidebar and the palette, so role guards are applied once. The guards are unchanged:
-  - Viewers lose Integrations, Users and Organizations.
+  - Viewers lose Gateway keys, Users and Organizations.
   - Only owners and admins see Import and Connect Anthropic.
-- **Header (56px):** menu (mobile), a "Search or jump to… ⌘K" trigger, Ask Peek, a theme toggle, notifications, and an initials avatar menu. The search field that held unused state is replaced by the palette. The third-party avatar photo is gone.
-- **Command palette (⌘K / Ctrl K):** jump to any page the role can see, or run an action (Ask Peek, switch theme, sign out). Typing filters the list, ↑/↓ move, Enter runs, Esc closes and focus returns to where it was. It uses `role="dialog"` with a combobox and listbox.
+- **Header (56px):** menu (mobile), a "Search or jump to… ⌘K" trigger, a theme toggle, and an initials avatar menu. The search field that held unused state is replaced by the palette. The third-party avatar photo is gone.
+- **Command palette (⌘K / Ctrl K):** jump to any page the role can see, or run an action (switch theme, sign out). Typing filters the list, ↑/↓ move, Enter runs, Esc closes and focus returns to where it was. It uses `role="dialog"` with a combobox and listbox.
 
 ## Naming: no "pilot" in the product
 
@@ -213,6 +213,30 @@ Every chart here is a sparkline, a meter, a bar list or a share bar: a few `div`
 | Upload files | Refreshed |
 | Anthropic | Refreshed |
 | Spend verification | Refreshed |
-| Login, Spend analytics, Governance, Intelligence, Connected models, Token benefit, Reports, Integrations, Proxy playground, Users & roles, Organizations, Settings, Ask Peek drawer, Provider connection wizard | **Old layout.** Inherits the new palette, type scale, flat panels and focus ring through the tokens, plus the light-mode legacy bridge. These still use uppercase labels, Material icons and per-page colours. |
+| Gateway keys, Gateway reports | Refreshed |
+| Login, Spend analytics, Governance, Users & roles, Organizations | **Old layout.** Inherits the new palette, type scale, flat panels and focus ring through the tokens, plus the light-mode legacy bridge. These still use uppercase labels, Material icons and per-page colours. |
 
-Next candidates: Spend analytics (charts with axes), then Reports and Governance.
+Next candidates: Spend analytics (charts with axes), then Governance.
+
+## Removed: simulated features
+
+Removed on 2026-12-26. Each of these showed invented results as if they were real. Bring one back only when something real is behind it.
+
+| Removed | What it did |
+|---|---|
+| Proxy playground | Invented tokens, cost and latency (at least $0.0025 a request) and saved them to `requests` and `budgets` as usage |
+| Ask Peek | Fixed answers from the browser, sent through the same simulation and marked "Logged" |
+| Provider wizard, provider switches, Connected models | Marked a provider connected without checking the key, and listed models and prices from a fixed table. Real connections are on the Anthropic page |
+| Slack, Teams, Datadog, Jira, Snowflake, PagerDuty, the notification log and the bell | Took real secrets, waited a second and reported success. Nothing was sent |
+| Token benefit | Savings were fixed percentages of a cost the user typed. "Deploy Policy Rule" only showed a message. Nothing fills `outcomes`. Real findings are on Savings |
+| Cost forecast report, scheduled reports, the report progress bar | +8% a month, "$7,500" of savings, made-up history; schedules were kept in one browser and never ran |
+| Settings, "US-East (Virginia)", subscription plans | Switches with no effect, a region nobody has chosen, and a plan stored only in the browser |
+
+What stays is real: gateway keys, policies, budgets, spend analytics, and three reports on recorded gateway requests.
+
+Known limits:
+
+- The gateway (`v1-chat-completions`) refuses every Peek key, because Supabase checks for a login token first. The Gateway keys page says so. The gateway is left as it is: Phase 2 replaces it.
+- The browser loads the newest 1,000 gateway requests, so gateway totals cover at most those.
+- Rows the playground saved earlier are still in `requests` and `budgets`, and can't be told apart for certain from real ones.
+- The model rule checks only the Marketing team using `gpt-4o`. The policy form says so.

@@ -30,7 +30,8 @@ describe('planNotice', () => {
   });
   it('refuses a report id that is not one of the fixed reports', () => {
     expect(planNotice({ ...base, reportId: '<script>' })).toMatchObject({ ok: false, status: 400 });
-    expect(Object.keys(REPORT_TITLES)).toEqual(['exec', 'spend', 'gov', 'forecast']);
+    expect(planNotice({ ...base, reportId: 'forecast' })).toMatchObject({ ok: false, status: 400 });
+    expect(Object.keys(REPORT_TITLES)).toEqual(['exec', 'spend', 'gov']);
   });
   it('refuses without a safe app URL', () => {
     expect(planNotice({ ...base, appUrl: undefined })).toMatchObject({ ok: false, status: 503 });

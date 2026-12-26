@@ -189,7 +189,6 @@ export const OverviewScreen: React.FC<OverviewScreenProps> = ({ setScreen }) => 
         <p className="flex items-center gap-2 text-body-sm text-on-surface-variant">
           <Radio aria-hidden className="size-4 shrink-0" />
           Live gateway telemetry appears here once requests go through the Peek proxy.
-          <button onClick={() => setScreen('sandbox')} className="rounded font-medium text-primary hover:underline">Try the proxy</button>
         </p>
       ) : (<>
       <section aria-labelledby="telemetry-heading" className="space-y-4">
@@ -217,7 +216,7 @@ export const OverviewScreen: React.FC<OverviewScreenProps> = ({ setScreen }) => 
           <MetricCell onClick={() => setScreen('spend')} cta="Analyze spend">
             <Metric label="Spend" value={`$${totalCost.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 4 })}`} spark={totalRequests ? daily.cost : undefined} />
           </MetricCell>
-          <MetricCell onClick={() => setScreen('tba')} cta="View performance">
+          <MetricCell onClick={() => setScreen('spend')} cta="View requests">
             <Metric label="Requests" value={totalRequests.toLocaleString()} spark={totalRequests ? daily.count : undefined} />
           </MetricCell>
           <MetricCell onClick={() => setScreen('governance')} cta="Manage rules">
@@ -227,7 +226,7 @@ export const OverviewScreen: React.FC<OverviewScreenProps> = ({ setScreen }) => 
 
         <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
           <Panel className="lg:col-span-2" title="Recent activity"
-            actions={<button onClick={() => setScreen('sandbox')} className={`${btn.ghost} h-8 text-primary`}>Test live proxy <ArrowRight aria-hidden className="size-4" /></button>}>
+            actions={<button onClick={() => setScreen('spend')} className={`${btn.ghost} h-8 text-primary`}>All requests <ArrowRight aria-hidden className="size-4" /></button>}>
             {latestRequests.length === 0 ? (
               <EmptyState compact icon={Radio} title="No gateway traffic in this range">
                 Route a request through the proxy to see live cost, latency and policy results here.

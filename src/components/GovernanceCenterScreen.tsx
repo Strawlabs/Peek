@@ -151,7 +151,7 @@ export const GovernanceCenterScreen: React.FC = () => {
                     onChange={(e) => setNewPolicyDesc(e.target.value)}
                     required
                     className="w-full bg-surface-container border border-outline-variant rounded-lg px-3 py-2 text-body-sm text-on-surface focus:outline-none focus:border-primary h-20"
-                    placeholder="Brief summary of policy checks, regex patterns, or conditions"
+                    placeholder="Why this rule exists. For people to read: it does not change what the gateway checks"
                   />
                 </div>
                 <div className="grid grid-cols-2 gap-4">
@@ -164,7 +164,6 @@ export const GovernanceCenterScreen: React.FC = () => {
                     >
                       <option value="data_leakage">Data Leakage</option>
                       <option value="model_restriction">Model Restrictions</option>
-                      <option value="residency">Data Residency</option>
                     </select>
                   </div>
                   <div>
@@ -180,8 +179,13 @@ export const GovernanceCenterScreen: React.FC = () => {
                   </div>
                 </div>
               </div>
+              <p className="text-xs text-on-surface-variant">
+                {newPolicyType === 'data_leakage'
+                  ? 'The gateway looks for email addresses, payment card numbers and US Social Security numbers in the prompt.'
+                  : 'The gateway checks one thing today: the Marketing team using gpt-4o. Other models and teams are not restricted.'}
+              </p>
               <button type="submit" className="w-full py-2.5 bg-primary text-on-primary font-bold rounded-lg hover:opacity-90 transition-all">
-                Deploy Policy Rule to Gateway
+                Add policy
               </button>
             </form>
           )}
@@ -233,7 +237,7 @@ export const GovernanceCenterScreen: React.FC = () => {
             {/* Budget Center manager */}
             <div className="glass-card rounded-xl p-6 space-y-4 h-fit">
               <h3 className="font-headline-sm text-headline-sm text-on-surface">Allocated Team Budgets</h3>
-              <p className="text-xs text-on-surface-variant">Configure monthly limits for each department. Violations emit real-time logs.</p>
+              <p className="text-xs text-on-surface-variant">The gateway adds each request's cost to its team. Limits are for tracking: going over one does not stop requests.</p>
               <div className="space-y-4">
                 {Object.keys(budgets).map((team) => {
                   const b = budgets[team];

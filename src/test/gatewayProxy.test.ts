@@ -1,8 +1,8 @@
 /**
  * Unit tests for gateway proxy PII detection logic.
  *
- * These regexes are the same ones used in StateContext.tsx routeGatewayRequest
- * and in the v1-chat-completions Edge Function to flag PII in prompts.
+ * These regexes are the same ones used in the v1-chat-completions Edge Function
+ * to flag PII in prompts.
  */
 import { describe, it, expect } from 'vitest';
 

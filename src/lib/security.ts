@@ -36,16 +36,6 @@ export const pickCurrentOrg = (memberOrgIds: string[], remembered: string | null
   return memberOrgIds[0] ?? null;
 };
 
-// Field names that hold credentials. Matching fields are never written to
-// browser storage; a server-side credential store replaces this in S6/S7.
-const SECRET_FIELD_RE = /(key|token|secret|password|webhook|credential)/i;
-
-export const isSecretField = (fieldName: string): boolean => SECRET_FIELD_RE.test(fieldName);
-
-/** Returns a copy of `record` without any credential-like fields. */
-export const stripSecrets = <T extends Record<string, unknown>>(record: T): Partial<T> =>
-  Object.fromEntries(Object.entries(record).filter(([k]) => !isSecretField(k))) as Partial<T>;
-
 const HTML_ESCAPES: Record<string, string> = {
   '&': '&amp;',
   '<': '&lt;',

@@ -15,7 +15,7 @@
 | F5 | Virtual keys:<br>• made in the browser with `Math.random`<br>• the stored "hash" is 8 characters of the secret itself<br>• the proxy checks `sha256` + an 11-character prefix, so UI keys never authenticate<br>• keys are cached in `localStorage` | `StateContext.tsx:1121-1165`, `v1-chat-completions/index.ts:39-85` |
 | F6 | The proxy treats a missing or non-`pk_live_` key as tenant `org-default`. | `v1-chat-completions/index.ts:62-65` |
 | F7 | `invite-user` uses the service role, trusts `org_id` from the request body, never checks who is calling, and returns stack traces. | `invite-user/index.ts` |
-| F8 | Third-party secrets (Datadog, Jira, Snowflake, PagerDuty, Slack and Teams webhooks) are saved in plaintext in `localStorage`. | `StateContext.tsx:504-566` |
+| F8 | Third-party secrets (Datadog, Jira, Snowflake, PagerDuty, Slack and Teams webhooks) are saved in plaintext in `localStorage`. (The forms were removed on 2026-12-26: they were simulated. Old browser copies are deleted on load.) | `StateContext.tsx:504-566` |
 | F9 | The UI claims "envelope encryption", an "HSM" and an "encrypted vault", but no encryption exists. | `ProviderConnectionWizard.tsx`, `IntegrationsScreen.tsx` |
 | F10 | Prompt and response text are stored in plaintext. The reports screen puts `r.prompt` into HTML without escaping it (XSS). | `v1-chat-completions`, `ReportsScreen.tsx:446` |
 | F11 | `budgets` uses `team` alone as its primary key, so two orgs can't both have a team named "Engineering". Budget spend is a read-modify-write race. | schema, `v1-chat-completions/index.ts:226-236` |

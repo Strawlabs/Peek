@@ -2,7 +2,7 @@
 import React, { createContext, useContext, useState, useEffect, useCallback } from 'react';
 import type { User as SupabaseAuthUser } from '@supabase/supabase-js';
 import { supabase } from '../lib/supabase';
-import { isMemberRole, memberRoleToUiRole, pickCurrentOrg, stripSecrets } from '../lib/security';
+import { isMemberRole, memberRoleToUiRole, pickCurrentOrg } from '../lib/security';
 import type { MemberRole } from '../lib/security';
 
 // ─── Types ────────────────────────────────────────────────────────────────────
@@ -16,14 +16,6 @@ export interface VirtualKey {
   key_hash: string;
   active: boolean;
   created_at?: string;
-}
-
-export interface Provider {
-  id: string;
-  name: string;
-  status: 'connected' | 'disconnected';
-  apiKey: string;
-  models: string[];
 }
 
 export interface TelemetryRequest {
@@ -66,38 +58,10 @@ export interface Budget {
   spent: number;
 }
 
-export interface Outcome {
-  id: string;
-  workflow: string;
-  department: string;
-  metricName: string;
-  volume: number;
-  costPerOutcome: number;
-  roiScore: 'High' | 'Medium' | 'Low';
-  necessity: 'AI Essential' | 'AI Recommended' | 'Hybrid' | 'Rule-Based Preferred';
-}
-
 export interface Organization {
   id: string;
   name: string;
-  logo?: string;
-  subscriptionPlan: 'Starter' | 'Pro' | 'Enterprise';
-  region?: string;
   created_at?: string;
-}
-
-export interface ConnectedModel {
-  id: string;
-  name: string;
-  providerId: string;
-  providerName: string;
-  status: 'Active' | 'Beta' | 'Deprecated';
-  capabilities: ('Vision' | 'Function Calling' | 'Code' | 'Embedding' | 'Audio' | 'Reasoning')[];
-  contextWindow: string;
-  maxOutputTokens: string;
-  pricingPrompt: string;
-  pricingCompletion: string;
-  requestsCount?: number;
 }
 
 export interface User {
@@ -109,65 +73,14 @@ export interface User {
   status: 'Active' | 'Pending';
 }
 
-export interface Notification {
-  channel: 'slack' | 'teams' | 'system';
-  type: 'pii' | 'budget' | 'policy' | 'test';
-  title: string;
-  body: string;
-  destination: string;
-  timestamp: number;
-}
-
-export interface ChannelConfig {
-  id: 'slack' | 'teams';
-  name: string;
-  webhookUrl: string;
-  targetChannel: string;
-  connected: boolean;
-}
-
-export interface EnterpriseIntegration {
-  id: 'datadog' | 'jira' | 'snowflake' | 'pagerduty';
-  name: string;
-  desc: string;
-  icon: string;
-  connected: boolean;
-  config: Record<string, string>;
-}
-
-
-// ─── Pricing lookup (no mock data — used only for cost calculations) ──────────
-
-export const PROVIDER_PRICING: Record<string, Record<string, { input: number; output: number }>> = {
-  openai: {
-    'gpt-6-luna': { input: 0.10, output: 0.50 },
-    'gpt-4o': { input: 2.50, output: 10.00 },
-    'gpt-4o-mini': { input: 0.15, output: 0.60 }
-  },
-  anthropic: {
-    'claude-3-5-sonnet': { input: 3.00, output: 15.00 },
-    'claude-3-haiku': { input: 0.25, output: 1.25 },
-    'claude-3-opus': { input: 15.00, output: 75.00 }
-  },
-  gemini: {
-    'gemini-1.5-flash': { input: 0.075, output: 0.30 },
-    'gemini-1.5-pro': { input: 1.25, output: 5.00 }
-  },
-  'azure-openai': {
-    'gpt-4-azure': { input: 10.00, output: 30.00 }
-  },
-  'aws-bedrock': {
-    'claude-3-sonnet-bedrock': { input: 3.00, output: 15.00 }
-  },
-  local: {
-    'llama-3-local': { input: 0.00, output: 0.00 },
-    'mistral-nemo-local': { input: 0.00, output: 0.00 }
-  }
-};
-
 // Telemetry and virtual keys are no longer cached in localStorage: the cache
 // mixed tenants on a shared browser and kept key material client-side (S1).
-const LEGACY_LOCAL_KEYS = ['peek_telemetry_requests', 'peek_virtual_api_keys', 'peek_organizations'];
+// The rest belonged to simulated features that were removed.
+const LEGACY_LOCAL_KEYS = [
+  'peek_telemetry_requests', 'peek_virtual_api_keys', 'peek_organizations',
+  'peek_notification_channels', 'peek_enterprise_integrations', 'peek_report_schedules',
+  'peek_necessity_assessments', 'peek_org_prefs',
+];
 const clearLegacyLocalState = () => {
   try {
     LEGACY_LOCAL_KEYS.forEach(k => localStorage.removeItem(k));
@@ -176,77 +89,18 @@ const clearLegacyLocalState = () => {
   }
 };
 
-// Cosmetic org settings that are not stored in the database yet.
-type OrgPrefs = Pick<Organization, 'subscriptionPlan' | 'logo' | 'region'>;
-const readOrgPrefs = (): Record<string, Partial<OrgPrefs>> => {
-  try {
-    return JSON.parse(localStorage.getItem('peek_org_prefs') || '{}');
-  } catch {
-    return {};
-  }
-};
-const writeOrgPref = (orgId: string, prefs: Partial<OrgPrefs>) => {
-  try {
-    const all = readOrgPrefs();
-    all[orgId] = { ...all[orgId], ...prefs };
-    localStorage.setItem('peek_org_prefs', JSON.stringify(all));
-  } catch {
-    // ignore storage failures; prefs are cosmetic
-  }
-};
-
-// Credentials are never written to browser storage (S1, finding F8).
-const sanitizeChannels = (list: ChannelConfig[]): ChannelConfig[] =>
-  list.map(c => ({ ...c, webhookUrl: '' }));
-const sanitizeIntegrations = (list: EnterpriseIntegration[]): EnterpriseIntegration[] =>
-  list.map(i => ({ ...i, config: stripSecrets(i.config) as Record<string, string> }));
-
-// ─── Helper: map provider row from DB ────────────────────────────────────────
-
-function mapProvider(p: Record<string, unknown>): Provider {
-  return {
-    id: p.id as string,
-    name: p.name as string,
-    status: (p.status as string) as 'connected' | 'disconnected',
-    apiKey: (p.api_key as string) || '',
-    models: (p.models as string[]) || []
-  };
-}
-
-function mapOutcome(o: Record<string, unknown>): Outcome {
-  return {
-    id: o.id as string,
-    workflow: o.workflow as string,
-    department: o.department as string,
-    metricName: o.metric_name as string,
-    volume: o.volume as number,
-    costPerOutcome: Number(o.cost_per_outcome),
-    roiScore: o.roi_score as 'High' | 'Medium' | 'Low',
-    necessity: o.necessity as Outcome['necessity']
-  };
-}
-
 // ─── Context type ─────────────────────────────────────────────────────────────
 
 interface StateContextType {
   organizations: Organization[];
   currentOrganization: Organization;
   switchOrganization: (orgId: string) => void;
-  createOrganization: (name: string, plan: 'Starter' | 'Pro' | 'Enterprise', logo?: string) => Promise<void>;
-  updateOrganization: (id: string, updates: Partial<Organization>) => Promise<void>;
-  connectedModels: ConnectedModel[];
-  connectProviderWithCredentials: (providerId: string, apiKey: string, endpoint?: string, region?: string) => Promise<{ success: boolean; models: string[]; error?: string }>;
+  createOrganization: (name: string) => Promise<void>;
   sendPasswordResetEmail: (email: string) => Promise<{ success: boolean; error?: string }>;
-  providers: Provider[];
   requests: TelemetryRequest[];
-  setRequests: React.Dispatch<React.SetStateAction<TelemetryRequest[]>>;
   policies: Policy[];
   budgets: Record<string, Budget>;
-  outcomes: Outcome[];
   users: User[];
-  notifications: Notification[];
-  channels: ChannelConfig[];
-  enterpriseIntegrations: EnterpriseIntegration[];
   loading: boolean;
   error: string | null;
   currentUserRole: 'Super Admin' | 'Governance Manager' | 'Viewer';
@@ -257,52 +111,21 @@ interface StateContextType {
   updateBudgetLimit: (team: string, limit: number) => Promise<void>;
   togglePolicy: (id: string) => Promise<void>;
   addPolicy: (name: string, description: string, type: string, action: 'block' | 'flag') => Promise<void>;
-  toggleProvider: (id: string, apiKey?: string) => Promise<void>;
   refreshUsers: () => Promise<void>;
   deleteUser: (id: string) => Promise<{ success: boolean; error?: string }>;
   updateUserRole: (id: string, role: string) => Promise<void>;
   activateUser: (id: string) => Promise<void>;
-  sendTestNotification: (channelId: 'slack' | 'teams', channelName: string, destination: string) => Promise<void>;
-  updateChannelConfig: (id: 'slack' | 'teams', webhookUrl: string, targetChannel: string, connected: boolean) => void;
-  updateEnterpriseIntegration: (id: 'datadog' | 'jira' | 'snowflake' | 'pagerduty', connected: boolean, config: Record<string, string>) => void;
-  routeGatewayRequest: (
-    prompt: string, provider: string, model: string,
-    team: string, environment: string, workflow: string, customer: string
-  ) => Promise<{ success: boolean; trace: string[]; cost: number; tokens: number; latency: number }>;
   authSession: SupabaseAuthUser | null;
   signOut: () => Promise<void>;
   updatePassword: (password: string) => Promise<{ success: boolean; error: string | null }>;
 }
 
+/** The newest gateway requests kept in the browser. Older ones stay in the database. */
+export const MAX_REQUESTS_LOADED = 1000;
+
 const StateContext = createContext<StateContextType | undefined>(undefined);
 
-const NO_ORGANIZATION: Organization = { id: '', name: 'No organization', subscriptionPlan: 'Starter' };
-
-export const DISCOVERABLE_MODELS: Record<string, ConnectedModel[]> = {
-  openai: [
-    { id: 'gpt-4o', name: 'GPT-4o (Omni)', providerId: 'openai', providerName: 'OpenAI', status: 'Active', capabilities: ['Vision', 'Function Calling', 'Code', 'Audio'], contextWindow: '128,000 tokens', maxOutputTokens: '4,096 tokens', pricingPrompt: '$2.50 / 1M tokens', pricingCompletion: '$10.00 / 1M tokens' },
-    { id: 'gpt-4o-mini', name: 'GPT-4o Mini', providerId: 'openai', providerName: 'OpenAI', status: 'Active', capabilities: ['Vision', 'Function Calling', 'Code'], contextWindow: '128,000 tokens', maxOutputTokens: '16,384 tokens', pricingPrompt: '$0.15 / 1M tokens', pricingCompletion: '$0.60 / 1M tokens' },
-  ],
-  anthropic: [
-    { id: 'claude-3-5-sonnet', name: 'Claude 3.5 Sonnet', providerId: 'anthropic', providerName: 'Anthropic', status: 'Active', capabilities: ['Vision', 'Function Calling', 'Code'], contextWindow: '200,000 tokens', maxOutputTokens: '8,192 tokens', pricingPrompt: '$3.00 / 1M tokens', pricingCompletion: '$15.00 / 1M tokens' },
-    { id: 'claude-3-haiku', name: 'Claude 3 Haiku', providerId: 'anthropic', providerName: 'Anthropic', status: 'Active', capabilities: ['Vision', 'Code'], contextWindow: '200,000 tokens', maxOutputTokens: '4,096 tokens', pricingPrompt: '$0.25 / 1M tokens', pricingCompletion: '$1.25 / 1M tokens' },
-    { id: 'claude-3-opus', name: 'Claude 3 Opus', providerId: 'anthropic', providerName: 'Anthropic', status: 'Active', capabilities: ['Vision', 'Function Calling', 'Code'], contextWindow: '200,000 tokens', maxOutputTokens: '4,096 tokens', pricingPrompt: '$15.00 / 1M tokens', pricingCompletion: '$75.00 / 1M tokens' },
-  ],
-  gemini: [
-    { id: 'gemini-1.5-flash', name: 'Gemini 1.5 Flash', providerId: 'gemini', providerName: 'Google Gemini', status: 'Active', capabilities: ['Vision', 'Audio', 'Function Calling', 'Code'], contextWindow: '1,000,000 tokens', maxOutputTokens: '8,192 tokens', pricingPrompt: '$0.075 / 1M tokens', pricingCompletion: '$0.30 / 1M tokens' },
-    { id: 'gemini-1.5-pro', name: 'Gemini 1.5 Pro', providerId: 'gemini', providerName: 'Google Gemini', status: 'Active', capabilities: ['Vision', 'Audio', 'Function Calling', 'Code', 'Reasoning'], contextWindow: '2,000,000 tokens', maxOutputTokens: '8,192 tokens', pricingPrompt: '$1.25 / 1M tokens', pricingCompletion: '$5.00 / 1M tokens' },
-  ],
-  'azure-openai': [
-    { id: 'gpt-4-azure', name: 'GPT-4 Azure Enterprise', providerId: 'azure-openai', providerName: 'Azure OpenAI', status: 'Active', capabilities: ['Function Calling', 'Code'], contextWindow: '128,000 tokens', maxOutputTokens: '4,096 tokens', pricingPrompt: '$10.00 / 1M tokens', pricingCompletion: '$30.00 / 1M tokens' },
-  ],
-  'aws-bedrock': [
-    { id: 'claude-3-sonnet-bedrock', name: 'Claude 3 Sonnet (Bedrock)', providerId: 'aws-bedrock', providerName: 'AWS Bedrock', status: 'Active', capabilities: ['Vision', 'Function Calling'], contextWindow: '200,000 tokens', maxOutputTokens: '4,096 tokens', pricingPrompt: '$3.00 / 1M tokens', pricingCompletion: '$15.00 / 1M tokens' },
-  ],
-  local: [
-    { id: 'llama-3-local', name: 'Llama 3 70B (Ollama / Local)', providerId: 'local', providerName: 'Local Inference Engine', status: 'Active', capabilities: ['Code', 'Function Calling'], contextWindow: '32,768 tokens', maxOutputTokens: '4,096 tokens', pricingPrompt: '$0.00 / Local', pricingCompletion: '$0.00 / Local' },
-    { id: 'mistral-nemo-local', name: 'Mistral NeMo 12B (Local)', providerId: 'local', providerName: 'Local Inference Engine', status: 'Active', capabilities: ['Code'], contextWindow: '128,000 tokens', maxOutputTokens: '4,096 tokens', pricingPrompt: '$0.00 / Local', pricingCompletion: '$0.00 / Local' },
-  ]
-};
+const NO_ORGANIZATION: Organization = { id: '', name: 'No organization' };
 
 // ─── Provider ─────────────────────────────────────────────────────────────────
 
@@ -355,7 +178,6 @@ export const StateProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       return;
     }
 
-    const prefs = readOrgPrefs();
     const rows = (data ?? []) as Array<{ org_id: string; role: string; organizations: unknown }>;
     const orgs: Organization[] = rows.map(r => {
       const raw = Array.isArray(r.organizations) ? r.organizations[0] : r.organizations;
@@ -364,9 +186,6 @@ export const StateProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         id: r.org_id,
         name: org.name ?? r.org_id,
         created_at: org.created_at,
-        subscriptionPlan: prefs[r.org_id]?.subscriptionPlan ?? 'Starter',
-        logo: prefs[r.org_id]?.logo,
-        region: prefs[r.org_id]?.region,
       };
     });
     const roles: Record<string, MemberRole> = {};
@@ -391,145 +210,21 @@ export const StateProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     if (memberRoles[orgId]) rememberOrg(orgId);
   };
 
-  const createOrganization = async (name: string, subscriptionPlan: 'Starter' | 'Pro' | 'Enterprise', logo?: string) => {
+  const createOrganization = async (name: string) => {
     const { data: newOrgId, error: createErr } = await supabase.rpc('create_organization', { p_name: name });
     if (createErr || typeof newOrgId !== 'string') {
-      console.error('createOrganization failed:', createErr?.message);
-      return;
+      throw new Error(createErr?.message ?? 'The organization was not created.');
     }
-    writeOrgPref(newOrgId, { subscriptionPlan, logo: logo || undefined, region: 'US-East (Virginia)' });
     if (authSession) await loadMemberships(authSession, newOrgId);
   };
 
-  const updateOrganization = async (id: string, updates: Partial<Organization>) => {
-    const { name, subscriptionPlan, logo, region } = updates;
-    setOrganizations(prev => prev.map(o => o.id === id ? { ...o, ...updates } : o));
-    writeOrgPref(id, { subscriptionPlan, logo, region });
-    if (name !== undefined) {
-      const { error: updErr } = await supabase.from('organizations').update({ name }).eq('org_id', currentOrgId).eq('id', id);
-      if (updErr) console.error('updateOrganization failed:', updErr.message);
-    }
-  };
-
-  const [providers, setProviders] = useState<Provider[]>([]);
   const [requests, setRequests] = useState<TelemetryRequest[]>([]);
   const [policies, setPolicies] = useState<Policy[]>([]);
   const [budgets, setBudgets] = useState<Record<string, Budget>>({});
-  const [outcomes, setOutcomes] = useState<Outcome[]>([]);
   const [users, setUsers] = useState<User[]>([]);
   const [apiKeys, setApiKeys] = useState<VirtualKey[]>([]);
-  const [notifications, setNotifications] = useState<Notification[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-
-  const [channels, setChannels] = useState<ChannelConfig[]>(() => {
-    if (typeof window !== 'undefined') {
-      const saved = localStorage.getItem('peek_notification_channels');
-      if (saved) {
-        try {
-          return sanitizeChannels(JSON.parse(saved));
-        } catch (e) {
-          console.error('Failed to parse channels from localStorage', e);
-        }
-      }
-    }
-    return [
-      {
-        id: 'slack',
-        name: 'Slack Alerts',
-        webhookUrl: '',
-        targetChannel: '#governance-alerts',
-        connected: false,
-      },
-      {
-        id: 'teams',
-        name: 'Microsoft Teams',
-        webhookUrl: '',
-        targetChannel: 'AI Governance',
-        connected: false,
-      },
-    ];
-  });
-
-  const updateChannelConfig = (id: 'slack' | 'teams', webhookUrl: string, targetChannel: string, connected: boolean) => {
-    setChannels(prev => {
-      const updated = prev.map(c => c.id === id ? { ...c, webhookUrl, targetChannel, connected } : c);
-      localStorage.setItem('peek_notification_channels', JSON.stringify(sanitizeChannels(updated)));
-      return updated;
-    });
-  };
-
-  const [enterpriseIntegrations, setEnterpriseIntegrations] = useState<EnterpriseIntegration[]>(() => {
-    if (typeof window !== 'undefined') {
-      const saved = localStorage.getItem('peek_enterprise_integrations');
-      if (saved) {
-        try {
-          return sanitizeIntegrations(JSON.parse(saved));
-        } catch (e) {
-          console.error('Failed to parse enterprise integrations', e);
-        }
-      }
-    }
-    return [
-      { id: 'datadog', name: 'Datadog', desc: 'Export telemetry metrics to Datadog dashboards.', icon: 'monitoring', connected: false, config: { apiKey: '', site: 'datadoghq.com' } },
-      { id: 'jira', name: 'Jira', desc: 'Auto-create tickets for policy violations and cost anomalies.', icon: 'bug_report', connected: false, config: { siteUrl: '', email: '', apiToken: '' } },
-      { id: 'snowflake', name: 'Snowflake', desc: 'Sync AI spend data to your data warehouse.', icon: 'cloud', connected: false, config: { account: '', username: '', password: '' } },
-      { id: 'pagerduty', name: 'PagerDuty', desc: 'Escalate critical governance incidents to on-call teams.', icon: 'notification_important', connected: false, config: { routingKey: '' } },
-    ];
-  });
-
-  const updateEnterpriseIntegration = (id: 'datadog' | 'jira' | 'snowflake' | 'pagerduty', connected: boolean, config: Record<string, string>) => {
-    setEnterpriseIntegrations(prev => {
-      const updated = prev.map(item => item.id === id ? { ...item, connected, config } : item);
-      localStorage.setItem('peek_enterprise_integrations', JSON.stringify(sanitizeIntegrations(updated)));
-      return updated;
-    });
-  };
-
-  // ─── Helper: push a simulated notification ────────────────────────────────
-  const pushNotification = (n: Omit<Notification, 'timestamp'>) => {
-    setNotifications(prev => [...prev, { ...n, timestamp: Date.now() }]);
-  };
-
-  const dispatchNotification = (
-    type: 'pii' | 'budget' | 'policy',
-    title: string,
-    body: string,
-    defaultSlackChannel: string,
-    defaultTeamsChannel: string
-  ) => {
-    const slackChan = channels.find(c => c.id === 'slack');
-    if (slackChan?.connected) {
-      pushNotification({
-        channel: 'slack',
-        type,
-        title,
-        body,
-        destination: slackChan.targetChannel || defaultSlackChannel,
-      });
-    }
-
-    const teamsChan = channels.find(c => c.id === 'teams');
-    if (teamsChan?.connected) {
-      pushNotification({
-        channel: 'teams',
-        type,
-        title,
-        body,
-        destination: teamsChan.targetChannel || defaultTeamsChannel,
-      });
-    }
-
-    if (!slackChan?.connected && !teamsChan?.connected) {
-      pushNotification({
-        channel: 'system',
-        type,
-        title: `[System] ${title}`,
-        body: `${body} (No external notification channels connected)`,
-        destination: 'System Log',
-      });
-    }
-  };
 
   // ─── 1. Initial load from Supabase (no demo seeding: empty tables stay empty) ─
 
@@ -538,8 +233,8 @@ export const StateProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       if (!isCurrentOrgMember) {
         // Not signed in, or no membership in this org yet: show nothing rather
         // than another tenant's data or seeded fallbacks.
-        setProviders([]); setRequests([]); setPolicies([]); setBudgets({});
-        setOutcomes([]); setUsers([]); setApiKeys([]);
+        setRequests([]); setPolicies([]); setBudgets({});
+        setUsers([]); setApiKeys([]);
         setLoading(false);
         return;
       }
@@ -548,28 +243,23 @@ export const StateProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         setError(null);
 
         const [
-          { data: pData,   error: pErr   },
           { data: rData,   error: rErr   },
           { data: polData, error: polErr },
           { data: bData,   error: bErr   },
-          { data: oData,   error: oErr   },
           { data: uData,   error: uErr   },
           { data: kData,   error: kErr   }
         ] = await Promise.all([
-          supabase.from('providers').select('*'),
-          supabase.from('requests').select('*').order('timestamp', { ascending: true }),
+          supabase.from('requests').select('*').eq('org_id', currentOrgId)
+            .order('timestamp', { ascending: false }).limit(MAX_REQUESTS_LOADED),
           supabase.from('policies').select('*'),
           supabase.from('budgets').select('*'),
-          supabase.from('outcomes').select('*'),
           supabase.from('users').select('*'),
           supabase.from('api_keys').select('*')
         ]);
 
-        if (pErr) console.warn('providers fetch warning:', pErr.message);
         if (polErr) console.warn('policies fetch warning:', polErr.message);
         if (bErr) console.warn('budgets fetch warning:', bErr.message);
         if (rErr) console.warn('requests fetch warning:', rErr.message);
-        if (oErr) console.warn('outcomes fetch warning:', oErr.message);
         if (uErr) console.warn('users fetch warning:', uErr.message);
         if (kErr) console.warn('api_keys fetch warning:', kErr.message);
 
@@ -578,9 +268,6 @@ export const StateProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           if (!rows) return [];
           return rows.filter(row => row.org_id === currentOrgId);
         };
-
-        const liveProviders: Provider[] = forCurrentOrg(pData).map(p => mapProvider(p as Record<string, unknown>));
-        setProviders(liveProviders);
 
         const livePolicies: Policy[] = forCurrentOrg(polData) as Policy[];
         setPolicies(livePolicies);
@@ -591,7 +278,6 @@ export const StateProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         });
         setBudgets(liveBudgets);
 
-        setOutcomes(forCurrentOrg(oData).map(o => mapOutcome(o as Record<string, unknown>)));
         setUsers(forCurrentOrg(uData) as User[]);
 
         // ── Load & Merge Virtual API Keys from Supabase + LocalStorage ────
@@ -654,15 +340,6 @@ export const StateProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       })
       .subscribe();
 
-    // Providers — UPDATE
-    const providersCh = supabase
-      .channel('rt-providers')
-      .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'providers' }, (payload) => {
-        const p = mapProvider(payload.new as Record<string, unknown>);
-        setProviders(prev => prev.map(x => x.id === p.id ? p : x));
-      })
-      .subscribe();
-
     // Users — full CRUD
     const usersCh = supabase
       .channel('rt-users')
@@ -697,23 +374,12 @@ export const StateProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       })
       .subscribe();
 
-    // Outcomes — UPDATE
-    const outcomesCh = supabase
-      .channel('rt-outcomes')
-      .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'outcomes' }, (payload) => {
-        setOutcomes(prev => prev.map(x => x.id === (payload.new as Record<string, unknown>).id
-          ? mapOutcome(payload.new as Record<string, unknown>) : x));
-      })
-      .subscribe();
-
     return () => {
       supabase.removeChannel(requestsCh);
       supabase.removeChannel(budgetsCh);
       supabase.removeChannel(policiesCh);
-      supabase.removeChannel(providersCh);
       supabase.removeChannel(usersCh);
       supabase.removeChannel(keysCh);
-      supabase.removeChannel(outcomesCh);
     };
   }, []);
 
@@ -801,25 +467,6 @@ export const StateProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     }
   };
 
-  const toggleProvider = async (id: string, apiKey?: string) => {
-    const prevProviders = providers;
-    let nextStatus: 'connected' | 'disconnected' = 'connected';
-    let nextApiKey = '';
-    const updated = providers.map(p => {
-      if (p.id !== id) return p;
-      nextStatus = p.status === 'connected' ? 'disconnected' : 'connected';
-      nextApiKey = '';
-      void apiKey; // provider keys are not stored until the encrypted credential store (S6/S7)
-      return { ...p, status: nextStatus, apiKey: nextApiKey };
-    });
-    setProviders(updated);
-    const { error } = await supabase.from('providers').update({ status: nextStatus, api_key: null }).eq('org_id', currentOrgId).eq('id', id);
-    if (error) {
-      console.error('toggleProvider failed:', error.message);
-      setProviders(prevProviders); // rollback
-    }
-  };
-
   const deleteUser = async (id: string) => {
     const prev = users;
     setUsers(prev => prev.filter(u => u.id !== id));
@@ -901,238 +548,6 @@ export const StateProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     setUsers((data ?? []) as User[]);
   };
 
-  // ─── Notification channel actions ─────────────────────────────────────────
-
-  const sendTestNotification = async (
-    channelId: 'slack' | 'teams',
-    channelName: string,
-    destination: string
-  ) => {
-    pushNotification({
-      channel: channelId,
-      type: 'test',
-      title: `Test Alert from Peek`,
-      body: `This is a simulated test notification from the Peek AI Governance Platform. Your ${channelName} integration is working correctly.`,
-      destination,
-    });
-  };
-
-  // ─── Gateway simulation — logs every routed request to Supabase ─────────────
-
-  const routeGatewayRequest = async (
-    prompt: string, provider: string, model: string,
-    team: string, environment: string, workflow: string, customer: string
-  ) => {
-    const trace: string[] = [];
-    trace.push(`[SYSTEM] Intercepted raw HTTP request routed to /v1/chat/completions`);
-    trace.push(`[GATEWAY] Extracting metadata headers: Team=${team}, Env=${environment}, Workflow=${workflow}`);
-
-    let status = 'Optimal';
-    let blockRequest = false;
-    const piiPolicy = policies.find(p => p.id === 'pol-pii');
-
-    if (piiPolicy?.active) {
-      trace.push(`[POLICY] Running '${piiPolicy.name}' scan on prompt contents...`);
-      const hasEmail = /\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/.test(prompt);
-      const hasCard = /\b(?:\d[ -]*?){13,16}\b/.test(prompt);
-      const hasSSN = /\b\d{3}-\d{2}-\d{4}\b/.test(prompt);
-      if (hasEmail || hasCard || hasSSN) {
-        const piiKind = hasEmail ? 'Email address' : hasCard ? 'Credit card number' : 'SSN';
-        trace.push(`[WARNING] PII detected: ${piiKind}`);
-        if (piiPolicy.action === 'block') {
-          blockRequest = true; status = 'PII Leak Blocked';
-          trace.push(`[BLOCK] Gateway terminating connection immediately.`);
-          // Fire alert notification
-          dispatchNotification(
-            'pii',
-            `🔴 PII Leak Blocked — ${team}`,
-            `${piiKind} detected in a ${workflow} request from ${team}. Gateway blocked the request. Workflow: ${workflow}.`,
-            '#governance-alerts',
-            'AI Governance'
-          );
-        } else {
-          status = 'PII Leak Flagged';
-          trace.push(`[FLAG] Audit log updated.`);
-          dispatchNotification(
-            'pii',
-            `⚠️ PII Flagged — ${team}`,
-            `${piiKind} detected in a ${workflow} request from ${team} and flagged for review.`,
-            '#governance-alerts',
-            'AI Governance'
-          );
-        }
-      } else { trace.push(`[POLICY] PII scan passed.`); }
-    }
-
-    const modelPolicy = policies.find(p => p.id === 'pol-models');
-    if (!blockRequest && modelPolicy?.active) {
-      trace.push(`[POLICY] Running '${modelPolicy.name}' constraints...`);
-      if (model === 'gpt-4o' && team === 'Marketing') {
-        trace.push(`[WARNING] Model restriction violated: Marketing → gpt-4o not permitted.`);
-        if (modelPolicy.action === 'block') {
-          blockRequest = true; status = 'Policy Blocked';
-          trace.push(`[BLOCK] Connection rejected.`);
-          dispatchNotification(
-            'policy',
-            `🚫 Policy Blocked — Model Restriction`,
-            `Marketing team attempted to use gpt-4o which is not permitted under Approved Model Guardrails. Request blocked.`,
-            '#governance-alerts',
-            'AI Governance'
-          );
-        } else {
-          status = 'Policy Flagged';
-          trace.push(`[FLAG] Violation flagged.`);
-          dispatchNotification(
-            'policy',
-            `⚠️ Policy Violation Flagged`,
-            `Marketing team used gpt-4o in violation of model restriction policy. Flagged for audit.`,
-            '#governance-alerts',
-            'AI Governance'
-          );
-        }
-      } else { trace.push(`[POLICY] Model constraint checks passed.`); }
-    }
-
-    const pricing = PROVIDER_PRICING[provider]?.[model] || { input: 1.00, output: 3.00 };
-    const tokensIn = Math.floor(prompt.length / 4) + 12;
-    const tokensOut = blockRequest ? 0 : Math.floor(Math.random() * 400) + 100;
-    
-    // Compute exact token-based cost
-    let calculatedCost = blockRequest ? 0 : parseFloat((((tokensIn * pricing.input) + (tokensOut * pricing.output)) / 1_000_000).toFixed(6));
-    
-    // For non-local models, enforce minimum task execution baseline cost ($0.0025) so AI spend updates noticeably
-    if (!blockRequest && provider !== 'local' && calculatedCost < 0.002) {
-      calculatedCost = 0.0025;
-    }
-    let baseLatency = 0.4;
-    if (model.includes('flash') || model.includes('haiku') || model.includes('local')) baseLatency = 0.15;
-    else if (model.includes('pro') || model.includes('gpt-4o') || model.includes('sonnet')) baseLatency = 1.2;
-    const finalLatency = blockRequest ? 0.02 : parseFloat((baseLatency + Math.random() * 0.4).toFixed(2));
-
-    if (!blockRequest) {
-      const teamBudget = budgets[team];
-      if (teamBudget && (teamBudget.spent + calculatedCost) > teamBudget.limit) {
-        trace.push(`[WARNING] Budget limit exceeded for ${team}: $${(teamBudget.spent + calculatedCost).toFixed(2)} / $${teamBudget.limit}`);
-        dispatchNotification(
-          'budget',
-          `💸 Budget Exceeded — ${team}`,
-          `${team} has exceeded their AI spend limit. Used: $${(teamBudget.spent + calculatedCost).toFixed(2)} of $${teamBudget.limit.toFixed(2)} allocated budget.`,
-          '#budget-warnings',
-          'Budget Alerts'
-        );
-      }
-      trace.push(`[ATTRIBUTION] input_tokens=${tokensIn}, output_tokens=${tokensOut}`);
-      trace.push(`[PROXY] Contacting ${provider}/${model}...`);
-      trace.push(`[PROXY] Response received in ${finalLatency}s. Cost: $${calculatedCost.toFixed(5)}`);
-      trace.push(`[TELEMETRY] Logging outcome to Peek data lake.`);
-    }
-
-    const activityType = prompt.includes('refactor') ? 'REFACTORING'
-      : prompt.includes('test') ? 'TEST_GENERATION'
-      : prompt.includes('debug') || prompt.includes('fix') ? 'DEBUGGING'
-      : prompt.includes('explain') ? 'CODE_EXPLANATION'
-      : prompt.includes('review') ? 'CODE_REVIEW'
-      : prompt.includes('doc') || prompt.includes('readme') ? 'DOCUMENTATION'
-      : prompt.includes('write') || prompt.includes('create') || prompt.includes('build') ? 'CODE_GENERATION'
-      : 'UNKNOWN';
-
-    const newRequest: TelemetryRequest = {
-      id: 'req-' + Math.random().toString(36).substring(2, 11),
-      provider, model, tokens_in: tokensIn, tokens_out: tokensOut,
-      cost: calculatedCost, latency: finalLatency, timestamp: Date.now(),
-      team, project: 'Project-' + ['Phoenix', 'Sentinel', 'Keystone', 'Nebula'][Math.floor(Math.random() * 4)],
-      department: team === 'Engineering' || team === 'Research' || team === 'Product Design' ? 'R&D' : (team === 'Marketing' ? 'GTM' : 'Operations'),
-      workflow, customer, prompt,
-      response: blockRequest
-        ? `ERROR 403: Request blocked by Peek Gateway.`
-        : `Gateway routing response from ${provider}/${model}. Output tokens: ${tokensOut}.`,
-      status,
-      activity_type: activityType,
-      tool: workflow.includes('Cursor') ? 'Cursor IDE' : workflow.includes('Python') ? 'Python SDK' : workflow.includes('Node') ? 'Node.js SDK' : 'Peek Gateway',
-      source: 'proxy',
-      actual_cost: calculatedCost
-    };
-
-    // Optimistic update — keep in local state AND local storage so it NEVER disappears
-    setRequests(prev => {
-      const updated = [...prev, newRequest];
-      return updated;
-    });
-
-    // Write to Supabase (best-effort — don't rollback on failure so UI stays consistent)
-    const { error: reqErr } = await supabase.from('requests').insert({ ...newRequest, org_id: currentOrgId, prompt: null, response: null });
-    if (reqErr) {
-      console.warn('[Peek] Request insert to Supabase failed (kept in local state):', reqErr.message);
-    }
-
-    if (!blockRequest && budgets[team]) {
-      const nextSpent = budgets[team].spent + calculatedCost;
-      setBudgets(prev => ({ ...prev, [team]: { ...prev[team], spent: nextSpent } }));
-      const { error: budErr } = await supabase.from('budgets').update({ spent: nextSpent }).eq('team', team);
-      if (budErr) console.error('routeGatewayRequest budget update failed:', budErr.message);
-    }
-
-    return { success: !blockRequest, trace, cost: calculatedCost, tokens: tokensIn + tokensOut, latency: finalLatency };
-  };
-
-  // ─── Provider Connection & Model Discovery ─────────────────────────────────
-
-  const connectProviderWithCredentials = async (
-    providerId: string,
-    apiKey: string,
-    _endpoint?: string,
-    _region?: string
-  ): Promise<{ success: boolean; models: string[]; error?: string }> => {
-    try {
-      void _endpoint;
-      void _region;
-      const discovered = DISCOVERABLE_MODELS[providerId] || [
-        { id: `${providerId}-custom-model`, name: `${providerId} Default Model`, providerId, providerName: providerId, status: 'Active', capabilities: ['Code'], contextWindow: '128,000 tokens', maxOutputTokens: '4,096 tokens', pricingPrompt: '$1.00 / 1M', pricingCompletion: '$3.00 / 1M' }
-      ];
-      const modelIds = discovered.map(m => m.id);
-
-      // Masked form is kept in memory for this session only; the key itself is
-      // never stored (encrypted credential store arrives in S6/S7).
-      const maskedKey = apiKey.length > 8
-        ? `${apiKey.slice(0, 7)}••••••••••••${apiKey.slice(-4)}`
-        : '••••••••••••';
-
-      const existingProv = providers.find(p => p.id === providerId);
-      const provName = existingProv?.name || (providerId.charAt(0).toUpperCase() + providerId.slice(1));
-
-      const updatedProv: Provider = {
-        id: providerId,
-        name: provName,
-        status: 'connected',
-        apiKey: maskedKey,
-        models: modelIds
-      };
-
-      setProviders(prev => {
-        const idx = prev.findIndex(p => p.id === providerId);
-        if (idx >= 0) {
-          const copy = [...prev];
-          copy[idx] = updatedProv;
-          return copy;
-        }
-        return [...prev, updatedProv];
-      });
-
-      await supabase.from('providers').upsert({
-        id: providerId,
-        name: provName,
-        status: 'connected',
-        api_key: null, // not stored until the encrypted credential store (S6/S7)
-        models: modelIds,
-        org_id: currentOrgId
-      }, { onConflict: 'org_id,id' });
-
-      return { success: true, models: modelIds };
-    } catch (err: unknown) {
-      return { success: false, models: [], error: err instanceof Error ? err.message : 'Failed to connect provider' };
-    }
-  };
-
   const sendPasswordResetEmail = async (email: string): Promise<{ success: boolean; error?: string }> => {
     const { error } = await supabase.auth.resetPasswordForEmail(email, {
       redirectTo: window.location.origin + '/'
@@ -1143,29 +558,14 @@ export const StateProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     return { success: true };
   };
 
-  // Compute connected models inventory across all connected providers
-  const connectedModels: ConnectedModel[] = providers
-    .filter(p => p.status === 'connected')
-    .flatMap(p => {
-      const known = DISCOVERABLE_MODELS[p.id] || [];
-      return known.map(m => {
-        const reqCount = requests.filter(r => r.provider === p.id && r.model === m.id).length;
-        return { ...m, requestsCount: reqCount };
-      });
-    });
-
   return (
     <StateContext.Provider value={{
-      organizations, currentOrganization, switchOrganization, createOrganization, updateOrganization,
-      connectedModels, connectProviderWithCredentials, sendPasswordResetEmail,
-      providers, requests, setRequests, policies, budgets, outcomes, users, notifications, apiKeys,
-      channels, enterpriseIntegrations, loading, error, currentUserRole, currentMemberRole,
+      organizations, currentOrganization, switchOrganization, createOrganization,
+      sendPasswordResetEmail,
+      requests, policies, budgets, users, apiKeys, loading, error, currentUserRole, currentMemberRole,
       updateBudgetLimit, togglePolicy, addPolicy,
-      toggleProvider,
       refreshUsers, deleteUser, updateUserRole, activateUser,
       generateVirtualKey, revokeVirtualKey,
-      sendTestNotification, updateChannelConfig, updateEnterpriseIntegration,
-      routeGatewayRequest,
       authSession, signOut, updatePassword
     }}>
       {children}
