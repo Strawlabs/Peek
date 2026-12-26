@@ -2,7 +2,7 @@
 BEGIN;
 CREATE EXTENSION IF NOT EXISTS pgtap WITH SCHEMA extensions;
 
-SELECT plan(32);
+SELECT plan(39);
 
 -- ---------------------------------------------------------------------------
 -- Fixtures
@@ -169,6 +169,32 @@ SELECT throws_ok($$UPDATE public.reconciliation_check SET status = 'ok' WHERE or
                  'reconciliation checks are append-only');
 SELECT throws_ok($$UPDATE public.actor_attribution SET input_tokens = 1 WHERE org_id = 'org_conn' AND superseded_by IS NULL$$,
                  '23514', NULL, 'attribution rows can only be superseded');
+
+-- ---------------------------------------------------------------------------
+-- One Claude Enterprise connection per workspace
+-- ---------------------------------------------------------------------------
+RESET ROLE;
+INSERT INTO public.organizations (id, name) VALUES ('org_conn_two', 'Conn two');
+INSERT INTO public.org_members (org_id, user_id, role) VALUES ('org_conn_two', 'a1a1a1a1-0000-0000-0000-000000000001', 'owner');
+CREATE FUNCTION test_helpers.reg(p_family text, p_hash text, p_ext text) RETURNS text LANGUAGE plpgsql AS $$
+DECLARE d text;
+BEGIN
+  RETURN public.connector_register('org_conn_two', 'anthropic', p_family, 'Ent ' || p_hash, 'api_key', 'sk-ant-…' || p_hash, repeat(p_hash, 64), p_ext, '[]');
+EXCEPTION WHEN SQLSTATE 'PK409' THEN
+  GET STACKED DIAGNOSTICS d = PG_EXCEPTION_DETAIL;
+  RETURN 'refused:' || (d::jsonb ->> 'name') || ':' || (d::jsonb ->> 'different_organization');
+END $$;
+GRANT EXECUTE ON FUNCTION test_helpers.reg(text, text, text) TO authenticated;
+SET LOCAL ROLE authenticated;
+SELECT test_helpers.login('a1a1a1a1-0000-0000-0000-000000000001');
+SELECT set_config('test.ent', test_helpers.reg('claude_enterprise', '1', NULL), true);
+SELECT is(test_helpers.reg('claude_enterprise', '2', NULL), 'refused:Ent 1:false', 'a second Enterprise key is refused and names the connection it probably belongs to');
+SELECT is((SELECT count(*) FROM public.connector WHERE org_id = 'org_conn_two'), 1::bigint, '... and leaves no second connection behind');
+SELECT is(test_helpers.reg('claude_enterprise', '1', NULL), current_setting('test.ent'), 'the connected key itself still registers');
+SELECT isnt(left(test_helpers.reg('anthropic_console', '3', 'org_console'), 7), 'refused', 'a Console key may join it');
+SELECT is(test_helpers.reg('claude_enterprise', '1', 'org_ent'), current_setting('test.ent'), 'the connection learns its organization when Anthropic reports it');
+SELECT is(test_helpers.reg('claude_enterprise', '4', 'org_other'), 'refused:Ent 1:true', 'a key known to be for another Enterprise organization is refused as such');
+SELECT isnt(left(test_helpers.reg('claude_enterprise', '5', 'org_ent'), 7), 'refused', 'a second key known to be for the same organization is allowed');
 
 SELECT * FROM finish();
 ROLLBACK;

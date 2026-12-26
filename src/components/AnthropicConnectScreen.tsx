@@ -46,6 +46,8 @@ interface ActionResult {
   directory?: Record<string, unknown> | null;
   activity_window?: { since: string; until: string } | null;
   checks?: CheckResult[];
+  /** The connection a refused Claude Enterprise key most likely belongs to. */
+  existing?: { id: string | null; name: string; fingerprint: string | null };
   [key: string]: unknown;
 }
 interface CheckResult {
@@ -270,6 +272,7 @@ export const AnthropicConnectScreen: React.FC<{ setScreen: (screen: string) => v
     const data = await invoke({
       action, org_id: orgId, credential: { type: kind === 'compliance' ? 'api_key' : credType, value: secret.trim() }, kind,
       ...(name.trim() ? { name: name.trim() } : {}),
+      ...(action === 'probe' && replaceId ? { connector_id: replaceId } : {}),
       // The Activity Feed is read incrementally from the last stored record.
       ...(action === 'sync' && kind === 'analytics' ? { starting_date: start, ending_date: end } : {}),
     });
@@ -331,6 +334,7 @@ export const AnthropicConnectScreen: React.FC<{ setScreen: (screen: string) => v
 
   const r = result?.data;
   const failed = !!r?.error;
+  const existing = r?.code === 'enterprise_already_connected' ? r.existing : undefined;
   // An Enterprise sync also returns the members load; show its counts too.
   const summary: Record<string, unknown> = { ...(r ?? {}), ...((r?.directory as Record<string, unknown> | null) ?? {}) };
   const status = (s: string) => STATUS_LABELS[s] ?? { text: s, tone: 'neutral' as Tone };
@@ -418,7 +422,7 @@ export const AnthropicConnectScreen: React.FC<{ setScreen: (screen: string) => v
               </label>
               <button type="button" onClick={() => void store()} disabled={!secret.trim() || !!busy || !orgId} className={btn.secondary}>
                 {busy === 'store' ? <RefreshCw aria-hidden className="size-4 animate-spin" /> : <ShieldCheck aria-hidden className="size-4" />}
-                {busy === 'store' ? 'Storing…' : replaceId ? 'Replace stored key' : 'Keep connected'}
+                {busy === 'store' ? 'Storing…' : replaceId ? 'Replace key' : 'Keep connected'}
               </button>
               {replaceId && (
                 <button type="button" onClick={() => setReplaceId(null)} className={btn.ghost}>Cancel replacing</button>
@@ -458,7 +462,8 @@ export const AnthropicConnectScreen: React.FC<{ setScreen: (screen: string) => v
                 <input type="date" value={end} onChange={(e) => { setDatesTouched(true); setEnd(e.target.value); }} min="2026-01-01" className={`${input} w-40`} />
               </label>
               </>}
-              <button type="button" onClick={() => void run('sync')} disabled={!secret.trim() || !!busy || !orgId || !start || !end} className={btn.primary}>
+              <button type="button" onClick={() => void run('sync')} disabled={!secret.trim() || !!busy || !orgId || !start || !end || !!replaceId}
+                title={replaceId ? 'Replace the key first; Peek then syncs with it' : undefined} className={btn.primary}>
                 <RefreshCw aria-hidden className={`size-4 ${busy === 'sync' ? 'animate-spin' : ''}`} />
                 {busy === 'sync' ? 'Syncing…' : kind === 'compliance' ? 'Sync groups and activity' : 'Sync usage and cost'}
               </button>
@@ -518,6 +523,17 @@ export const AnthropicConnectScreen: React.FC<{ setScreen: (screen: string) => v
                 <InlineAlert tone="negative" title={r.error}>
                   {r.detail && <>Anthropic said: {r.detail}</>}
                 </InlineAlert>
+              )}
+              {existing?.id && (
+                <div className="flex flex-wrap items-center gap-3 rounded-lg bg-surface-container-high/50 p-3">
+                  <p className="min-w-56 flex-1 text-body-sm text-on-surface">
+                    Replacing keeps the history and stores the new key encrypted, for scheduled refresh. If the key is for a different organization, use another workspace.
+                  </p>
+                  <button type="button" className={btn.primary}
+                    onClick={() => { setReplaceId(existing.id); setResult(null); window.scrollTo({ top: 0, behavior: 'smooth' }); }}>
+                    <KeyRound aria-hidden className="size-4" /> Replace the key on {existing.name}
+                  </button>
+                </div>
               )}
               {result.action === 'store' && !failed && (r.revoked
                 ? <p className="text-body-sm text-on-surface">The stored key was destroyed ({String(r.versions_shredded ?? 0)} version{r.versions_shredded === 1 ? '' : 's'}). Scheduled refresh has stopped; data already loaded stays. Revoke the key in Anthropic too.</p>

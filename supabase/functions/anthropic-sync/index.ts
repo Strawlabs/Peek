@@ -26,6 +26,7 @@ import {
   RunFailure,
   SyncInputError,
   probeAndRegister,
+  replacementProblem,
   runAnalyticsSync,
   runComplianceSync,
   type Credential,
@@ -98,6 +99,17 @@ Deno.serve(async (req: Request) => {
                  today: new Date().toISOString().slice(0, 10) };
 
   try {
+    // Testing a replacement key: probe only, against the connection it is for.
+    if (action === 'probe' && body.connector_id !== undefined) {
+      const { data: target } = await supabase.from('connector').select('id, family, external_org_id')
+        .eq('org_id', orgId).eq('id', String(body.connector_id)).maybeSingle();
+      if (!target) return json({ error: 'Connection not found' }, 404);
+      const reg = await probeAndRegister(port, { ...opts, kind, forceProbe: true, register: false });
+      const problem = replacementProblem(target, reg);
+      return problem ? json({ error: problem }, 422)
+        : json({ connector_id: target.id, family: reg.family, fingerprint: reg.fingerprint,
+            organization: reg.organization, capabilities: reg.capabilities }, 200);
+    }
     // Probe on request, and before the first sync of a key.
     const reg = await probeAndRegister(port, { ...opts, kind, forceProbe: action === 'probe',
       name: typeof body.name === 'string' ? body.name : undefined });

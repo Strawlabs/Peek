@@ -118,6 +118,7 @@ The Compliance API's own user and group-member lists need `read:compliance_user_
 
 - Membership history starts when Peek first syncs; earlier changes are not reconstructed.
 - The two connectors are separate provider accounts until linked by hand (the Enterprise analytics key cannot read the organization ID).
+- **One Claude Enterprise organization per workspace.** Nothing in the documentation says how an analytics key can name its organization, so a second Enterprise key is refused (`connector_register`, `PK409`) before anything is pulled, and the app offers to replace the existing connection's key. Usage rows are keyed by day, model and product, so two Enterprise organizations in one workspace would collide. When neither key names its organization, Peek cannot tell that a replacement belongs to a different one; the person replacing it confirms that. Replacing always stores the key.
 - Activity records are not used for cost or attribution yet. They are stored for audit and adoption reporting.
 
 ## Security

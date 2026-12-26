@@ -28,6 +28,7 @@ import {
   ERROR_HINTS,
   RunFailure,
   probeAndRegister,
+  replacementProblem,
   rpcFailure,
   type Credential,
 } from '../_shared/anthropic/index.ts';
@@ -169,12 +170,8 @@ Deno.serve(async (req: Request) => {
     const reg = await probeAndRegister(port, { ...opts, kind, forceProbe: true, register: !target,
       name: typeof body.name === 'string' ? body.name : undefined });
     if (target) {
-      if (reg.family !== target.family) {
-        return json({ error: 'The new key is for a different kind of connection.' }, 422);
-      }
-      if (target.external_org_id && reg.organization.id !== target.external_org_id) {
-        return json({ error: 'The new key belongs to a different Anthropic organization.' }, 422);
-      }
+      const problem = replacementProblem(target, reg);
+      if (problem) return json({ error: problem }, 422);
     }
     const id = target?.id ?? reg.connectorId;
     const credentialId = crypto.randomUUID();

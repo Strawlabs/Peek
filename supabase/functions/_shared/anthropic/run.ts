@@ -18,6 +18,7 @@ export type ConnectorFamily = OrgFamily | 'claude_compliance';
 export interface PortError {
   code?: string;
   message: string;
+  details?: string | null;
 }
 export interface ConnectorRow {
   id: string;
@@ -72,12 +73,17 @@ export class RunFailure extends Error {
   }
 }
 
-/** Maps a database error from an RPC to a status, never leaking internals on 500. */
-export function rpcFailure(error: PortError, fallback = 'Load failed'): RunFailure {
+/** What Postgres itself writes when a constraint refuses a row, as opposed to a message raised by our functions. */
+const CONSTRAINT_TEXT = /violates (unique|foreign key|check|not-null|exclusion) constraint|violates not-null/i;
+
+/** Maps a database error from an RPC to a status, never leaking internals. */
+export function rpcFailure(error: PortError, fallback = 'Peek could not load this data. Nothing was added.'): RunFailure {
   const status = error.code === '42501' ? 403
     : error.code === '28000' ? 401
     : ['23514', '23505', '23503', 'P0001', '22023'].includes(error.code ?? '') ? 422 : 500;
-  return new RunFailure(status, { error: status === 500 ? fallback : error.message, ...(error.code === '28000' ? { code: 'reauth_required' } : {}) });
+  const raw = CONSTRAINT_TEXT.test(error.message);
+  if (raw) console.error(`[rpc] constraint refused the change (${error.code ?? 'no code'})`);
+  return new RunFailure(status, { error: status === 500 || raw ? fallback : error.message, ...(error.code === '28000' ? { code: 'reauth_required' } : {}) });
 }
 
 export interface Registered {
@@ -167,7 +173,28 @@ export async function probeAndRegister(
     organization: p.organization, capabilities: p.capabilities, dataRefreshedAt: p.data_refreshed_at ?? null };
 }
 
+/** connector_register refused a new Claude Enterprise key because the workspace has a connection already. */
+function existingConnection(error: PortError): RunFailure {
+  let c: { id?: string; name?: string; fingerprint?: string; different_organization?: boolean } = {};
+  try { c = JSON.parse(error.details ?? '{}'); } catch { /* the message still explains it */ }
+  const name = c.name ?? 'Claude Enterprise';
+  if (c.different_organization) {
+    return new RunFailure(409, { code: 'other_enterprise_connected',
+      error: `This key is for a different Claude Enterprise organization than "${name}". A workspace holds one: use another workspace for this key.` });
+  }
+  return new RunFailure(409, { code: 'enterprise_already_connected', existing: { id: c.id ?? null, name, fingerprint: c.fingerprint ?? null },
+    error: `This workspace already has a Claude Enterprise connection, "${name}". If this is a new key for the same organization, replace the key on that connection.` });
+}
+
+/** Why a key cannot take over an existing connection, or null when it can. */
+export function replacementProblem(target: { family: string; external_org_id?: string | null }, reg: Pick<Registered, 'family' | 'organization'>): string | null {
+  if (reg.family !== target.family) return 'The new key is for a different kind of connection.';
+  if (target.external_org_id && reg.organization.id !== target.external_org_id) return 'The new key belongs to a different Anthropic organization.';
+  return null;
+}
+
 function registerFailure(error: PortError): RunFailure {
+  if (error.code === 'PK409') return existingConnection(error);
   return error.code === '42501'
     ? new RunFailure(403, { error: 'Only an owner or admin can connect providers' })
     : new RunFailure(500, { error: 'Could not save the connection' });

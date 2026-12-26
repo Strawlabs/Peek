@@ -8,7 +8,7 @@ export const EVIDENCE_BUCKET = 'pilot-files';
 interface SupabaseLike {
   // deno-lint-ignore no-explicit-any
   from(table: string): any;
-  rpc(fn: string, args: Record<string, unknown>): PromiseLike<{ data: unknown; error: { code?: string; message: string } | null }>;
+  rpc(fn: string, args: Record<string, unknown>): PromiseLike<{ data: unknown; error: { code?: string; message: string; details?: string | null } | null }>;
   storage: {
     from(bucket: string): {
       upload(path: string, body: Uint8Array, opts: { contentType: string; upsert: boolean }):

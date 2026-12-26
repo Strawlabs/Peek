@@ -99,7 +99,7 @@ RESET ROLE;
 SELECT set_config('t.other', (SELECT count(*)::text FROM public.cost_fact WHERE org_id = 'org_rw'), true);
 SET LOCAL ROLE authenticated;
 SELECT set_config('t.conn1', current_setting('t.conn'), true);
-SELECT set_config('t.conn', public.connector_register('org_rw', 'anthropic', 'claude_enterprise', 'E2', 'api_key', 'sk-ant-y', repeat('e', 64), NULL, '[]')::text, true);
+SELECT set_config('t.conn', public.connector_register('org_rw', 'anthropic', 'anthropic_console', 'E2', 'api_key', 'sk-ant-y', repeat('e', 64), NULL, '[]')::text, true);
 SELECT isnt((SELECT provider_account_id FROM public.connector WHERE id = current_setting('t.conn')::uuid),
             (SELECT provider_account_id FROM public.connector WHERE id = current_setting('t.conn1')::uuid), 'a second provider account');
 SELECT rw.go('b', '[["2026-12-01","cowork",7,1]]');
