@@ -423,3 +423,7 @@ enabled = true
 [functions.anthropic-mock]
 # Local demo stand-in for Anthropic; only answers when PEEK_ANTHROPIC_MOCK=1.
 verify_jwt = false
+
+[functions.ops-health]
+# Called by an uptime monitor, which has no Supabase session. It checks PEEK_HEALTH_TOKEN itself.
+verify_jwt = false

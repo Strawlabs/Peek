@@ -37,7 +37,7 @@ If a managed service has no pair inside the jurisdiction, the cell runs **single
    - `PEEK_APP_URL`
    - the email provider keys (provider not chosen)
    - `PEEK_ERASURE_ENABLED` and `PEEK_OFFBOARDING_ENABLED`, which stay **unset until legal review**
-9. Set up monitoring:
+9. Set up monitoring. `monitoring.md` covers ingestion freshness and the nightly binding checks; the rest is still to do:
    - backup job success
    - PITR lag
    - ingestion freshness (W2)
