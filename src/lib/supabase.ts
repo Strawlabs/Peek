@@ -11,6 +11,9 @@ if (!supabaseUrl || !supabaseAnonKey) {
   console.log('[Peek] Supabase client initialized with URL:', supabaseUrl);
 }
 
+/** The address hash the page opened with. Read here because the client below clears it once it has used it. */
+export const openingHash = typeof window === 'undefined' ? '' : window.location.hash;
+
 export const supabase = createClient(
   supabaseUrl || '',
   supabaseAnonKey || ''

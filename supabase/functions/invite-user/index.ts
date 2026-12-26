@@ -1,5 +1,6 @@
 // @ts-ignore
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
+import { ownsAddress, unusablePassword } from '../_shared/invite.ts';
 
 // Declare Deno globals for standard TypeScript compilers
 declare const Deno: {
@@ -129,30 +130,39 @@ Deno.serve(async (req: Request) => {
     if (candidateId && /^[0-9a-f-]{36}$/i.test(candidateId)) {
       const { data: existing } = await supabaseAdmin.auth.admin.getUserById(candidateId);
       if (existing?.user?.email?.toLowerCase() === normalisedEmail) {
-        authUserId = existing.user.id;
-        linkType = 'added';
-        const { data: member, error: lookupErr } = await findMembership(authUserId);
+        // Checked first: inviting again would cancel the link they already have.
+        const { data: member, error: lookupErr } = await findMembership(existing.user.id);
         if (lookupErr) throw new Error('membership lookup failed');
         if (member) return alreadyMember();
+        if (ownsAddress(existing.user, normalisedEmail)) {
+          authUserId = existing.user.id;
+          linkType = 'added';
+        }
       }
     }
 
     if (!authUserId) {
-      const { data: authData, error: authError } = await supabaseAdmin.auth.admin.inviteUserByEmail(
-        normalisedEmail,
-        { data: { name }, redirectTo: finalRedirectTo }
-      );
+      // Create the account, or find one that was never confirmed, without
+      // sending anything yet. Someone else may have made it with this address,
+      // so drop whatever password it has: the invited person sets their own.
+      // This comes before the email, because a password change cancels its link.
+      const { data: pending, error: authError } = await supabaseAdmin.auth.admin.generateLink({
+        type: 'invite', email: normalisedEmail, options: { data: { name }, redirectTo: finalRedirectTo },
+      });
       if (authError) {
+        const refuse = () => {
+          console.error('[invite-user] invite failed:', authError.code ?? authError.status);
+          return json({ error: 'Could not invite this email address' }, 400);
+        };
         // Already registered: send a password reset instead of a new invite.
+        // Any other failure, such as an email limit, must not add a member.
+        if (authError.code !== 'email_exists') return refuse();
         const { data: linkData, error: linkErr } = await supabaseAdmin.auth.admin.generateLink({
           type: 'recovery',
           email: normalisedEmail,
           options: { redirectTo: finalRedirectTo },
         });
-        if (linkErr || !linkData?.user) {
-          console.error('[invite-user] invite failed:', authError.code ?? authError.status);
-          return json({ error: 'Could not invite this email address' }, 400);
-        }
+        if (linkErr || !ownsAddress(linkData?.user, normalisedEmail)) return refuse();
         const { data: member, error: lookupErr } = await findMembership(linkData.user.id);
         if (lookupErr) throw new Error('membership lookup failed');
         if (member) return alreadyMember();
@@ -160,7 +170,16 @@ Deno.serve(async (req: Request) => {
         authUserId = linkData.user.id;
         linkType = 'recovery';
       } else {
-        authUserId = authData.user.id;
+        authUserId = pending.user.id;
+        const { error: pwErr } = await supabaseAdmin.auth.admin.updateUserById(authUserId, { password: unusablePassword() });
+        const { error: sendErr } = pwErr ? { error: pwErr } : await supabaseAdmin.auth.admin.inviteUserByEmail(
+          normalisedEmail,
+          { data: { name }, redirectTo: finalRedirectTo }
+        );
+        if (sendErr) {
+          console.error('[invite-user] invite failed:', sendErr.code ?? sendErr.status);
+          return json({ error: 'Could not invite this email address' }, 400);
+        }
       }
     }
 

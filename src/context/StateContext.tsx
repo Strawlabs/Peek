@@ -4,6 +4,8 @@ import type { User as SupabaseAuthUser } from '@supabase/supabase-js';
 import { supabase } from '../lib/supabase';
 import { isMemberRole, memberRoleToUiRole, pickCurrentOrg } from '../lib/security';
 import type { MemberRole } from '../lib/security';
+import { authErrorText } from '../lib/signIn';
+import { oneAtATime } from '../lib/oneAtATime';
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -96,7 +98,6 @@ interface StateContextType {
   currentOrganization: Organization;
   switchOrganization: (orgId: string) => void;
   createOrganization: (name: string) => Promise<void>;
-  sendPasswordResetEmail: (email: string) => Promise<{ success: boolean; error?: string }>;
   requests: TelemetryRequest[];
   policies: Policy[];
   budgets: Record<string, Budget>;
@@ -165,12 +166,13 @@ export const StateProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     // First sign-in with no membership: create a personal workspace owned by this user.
     if (!memberErr && (data?.length ?? 0) === 0) {
       const display = (authUser.user_metadata?.name as string | undefined)?.trim() || authUser.email?.split('@')[0] || 'My';
-      const { error: createErr } = await supabase.rpc('create_organization', { p_name: `${display}'s workspace` });
-      if (createErr) {
-        console.warn('[Peek] create_organization failed:', createErr.message);
-      } else {
-        ({ data, error: memberErr } = await query());
-      }
+      await oneAtATime('peek-first-workspace', async () => {
+        ({ data, error: memberErr } = await query()); // another event may have just created it
+        if (memberErr || (data?.length ?? 0) > 0) return;
+        const { error: createErr } = await supabase.rpc('create_organization', { p_name: `${display}'s workspace` });
+        if (createErr) console.warn('[Peek] create_organization failed:', createErr.message);
+        else ({ data, error: memberErr } = await query());
+      });
     }
 
     if (memberErr) {
@@ -425,7 +427,7 @@ export const StateProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     const { error } = await supabase.auth.updateUser({ password });
     if (error) {
       console.error('[Peek] Failed to update password:', error.message);
-      return { success: false, error: error.message };
+      return { success: false, error: authErrorText(error) };
     }
     return { success: true, error: null };
   };
@@ -548,20 +550,9 @@ export const StateProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     setUsers((data ?? []) as User[]);
   };
 
-  const sendPasswordResetEmail = async (email: string): Promise<{ success: boolean; error?: string }> => {
-    const { error } = await supabase.auth.resetPasswordForEmail(email, {
-      redirectTo: window.location.origin + '/'
-    });
-    if (error) {
-      return { success: false, error: error.message };
-    }
-    return { success: true };
-  };
-
   return (
     <StateContext.Provider value={{
       organizations, currentOrganization, switchOrganization, createOrganization,
-      sendPasswordResetEmail,
       requests, policies, budgets, users, apiKeys, loading, error, currentUserRole, currentMemberRole,
       updateBudgetLimit, togglePolicy, addPolicy,
       refreshUsers, deleteUser, updateUserRole, activateUser,
