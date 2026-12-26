@@ -6,7 +6,7 @@ import { storageLedgerIndex } from '../../supabase/functions/_shared/erasurePort
 
 const SECRET = btoa('k'.repeat(32));
 
-async function setup(opts: { offboardFails?: boolean; eraseFails?: boolean; parityFails?: string } = {}) {
+async function setup(opts: { offboardFails?: boolean; eraseFails?: boolean; parityFails?: string; setupProblems?: Record<string, string[]>; missing?: number } = {}) {
   const key = await localTombKey(SECRET);
   // The restore brought back: org_gone (offboarded later) and org_a, where Pat
   // (erased later) is back under a new id.
@@ -39,8 +39,10 @@ async function setup(opts: { offboardFails?: boolean; eraseFails?: boolean; pari
         parity: async (o: string) => (opts.parityFails === o
           ? { ok: false, checks: [{ check: 'audit_chain', checked: 3, failures: [{ first_bad_seq: 2 }] }, { check: 'invoices_balance', checked: 1, failures: [] }] }
           : { ok: true, checks: [{ check: 'audit_chain', checked: 3, failures: [] }] }),
+        setup: async () => ({ ok: !opts.setupProblems, problems: opts.setupProblems ?? {} }),
       },
       files: { deleteOrgFiles: async (o: string) => { log.push(`files:${o}`); return {}; } },
+      storedFiles: async (o: string[]) => ({ listed: o.length, missing: opts.missing ?? 0 }),
       tenantDb: { offboard: async (o: string, t: string) => {
         if (opts.offboardFails) throw new Error('offboarding incomplete');
         log.push(`offboard:${o}:${t}`); orgs.delete(o); return { counts: {}, completed_at: '', accounts_to_delete: ['u1'] };
@@ -61,6 +63,7 @@ describe('the restore gate', () => {
       tenants: [{ org_id: 'org_gone', tombstone_id: 't-g', present_after_restore: true, removed: true }],
       persons: [{ org_id: 'org_a', tombstones: 1, re_erased: 1, clean: true }],
       parity: [{ org_id: 'org_a', ok: true, failed_checks: [] }],
+      setup: { ok: true, problems: {} }, files: { listed: 1, missing: 0 },
     });
     expect(Object.keys(s.people.org_a)).toEqual(['p2']);
   });
@@ -78,6 +81,17 @@ describe('the restore gate', () => {
     const r = await runRestoreGate((await setup({ parityFails: 'org_a' })).deps);
     expect(r.passed).toBe(false);
     expect(r.parity).toEqual([{ org_id: 'org_a', ok: false, failed_checks: [{ check: 'audit_chain', checked: 3, failures: [{ first_bad_seq: 2 }] }] }]);
+  });
+  it('fails when permissions came back looser, or cannot be checked', async () => {
+    const r = await runRestoreGate((await setup({ setupProblems: { visitor_access: ['charge'] } })).deps);
+    expect(r.passed).toBe(false);
+    const s = await setup();
+    s.deps.restored.setup = async () => { throw new Error('no such function'); };
+    expect(await runRestoreGate(s.deps)).toMatchObject({ passed: false, setup: { ok: false, error: 'no such function' } });
+  });
+  it('reports files that did not come back without failing', async () => {
+    const r = await runRestoreGate((await setup({ missing: 1 })).deps);
+    expect(r).toMatchObject({ passed: true, files: { listed: 1, missing: 1 } });
   });
   it('fails when the restored organizations cannot be listed', async () => {
     const s = await setup();
