@@ -48,7 +48,7 @@
 | `split_shared_key` | A key is shared (active shared bindings) by two or more applications in the period | The key's spend |
 | `add_contract_terms` | A Claude Enterprise connector exists and there is no Anthropic order form | none (seat cost is unknown) |
 | `upload_invoice` | A whole month in the period has ended, with reported spend on a provider account and no invoice for it. An invoice counts if it is linked to the account, issued by the account's vendor, or has a line that vendor provides. | That month's reported spend |
-| `claude_code_telemetry` | Claude Code spend in the period | The Claude Code spend |
+| `claude_code_telemetry` | Claude Code spend in the period. Computed but not shown (`shownSteps`) until Peek can read that telemetry | The Claude Code spend |
 | `agent_keys` | Always, until Phase 2 | none |
 
 A key that is bound, but whose binding starts after some of its spend, is not a "bind" step. Its row in coverage says *Bound from …: earlier days stay unattributed*.

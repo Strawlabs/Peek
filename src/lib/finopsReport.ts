@@ -171,8 +171,16 @@ export function headline(r: FinopsReport, reallocating = false): string {
 const list = (xs: string[]) => (xs.length <= 1 ? xs.join('') : `${xs.slice(0, -1).join(', ')} and ${xs[xs.length - 1]}`);
 const isKey = (i: BindItem): i is UnattributedKey => 'principal_id' in i;
 
+/**
+ * The steps to show. The database also reports Claude Code spend for a
+ * telemetry step; it stays hidden, in saved reports too, until Peek can read
+ * that telemetry.
+ */
+export const shownSteps = (r: Pick<FinopsReport, 'next_steps'>) =>
+  r.next_steps.filter((s): s is Exclude<Step, { rule: 'claude_code_telemetry' }> => s.rule !== 'claude_code_telemetry');
+
 /** One next step in words, with the spend it would explain (v3.2 P1). */
-export function stepText(s: Step, r: FinopsReport): { title: string; detail?: string } {
+export function stepText(s: Exclude<Step, { rule: 'claude_code_telemetry' }>, r: FinopsReport): { title: string; detail?: string } {
   const c = r.currency;
   switch (s.rule) {
     case 'bind_unbound': {
@@ -187,7 +195,7 @@ export function stepText(s: Step, r: FinopsReport): { title: string; detail?: st
     case 'split_shared_key':
       return {
         title: `Split traffic on ${list(s.items.map((i) => `\`${i.label}\` (${formatMoney(i.amount, c, 2)}, ${i.applications} applications)`))}: one key per application or agent`,
-        detail: 'Agent-level cost from keys becomes available with Agent FinOps.',
+        detail: 'Then bind each key to its owner, and their costs show separately.',
       };
     case 'add_contract_terms':
       return { title: 'Add your seat price to include seat cost', detail: 'Seat fees are not in Anthropic\'s API. Add them under Invoices and contract.' };
@@ -195,13 +203,8 @@ export function stepText(s: Step, r: FinopsReport): { title: string; detail?: st
       return {
         title: `Upload the invoice to reconcile ${list(s.items.map((i) => `${periodLabel(i.month, monthPeriod(Number(i.month.slice(0, 4)), Number(i.month.slice(5, 7))).to)} (${i.vendor}, ${formatMoney(i.amount, c, 2)} reported)`))}`,
       };
-    case 'claude_code_telemetry':
-      return {
-        title: `Prepare Claude Code telemetry (OTEL_* settings) for per-session visibility in Agent FinOps`,
-        detail: `${formatMoney(s.amount, c, 2)} of Claude Code usage this period.`,
-      };
     case 'agent_keys':
-      return { title: 'For agent and run-level visibility: issue one provider key per production agent now', detail: 'Peek attributes them as soon as Agent FinOps is enabled.' };
+      return { title: 'Give each production agent its own API key', detail: 'Then bind each key to its owner, and each agent\'s cost shows separately in this report.' };
   }
 }
 

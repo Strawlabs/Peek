@@ -8,7 +8,7 @@
 // example CJK key names) print as "?". Embedding a Unicode font is a
 // follow-up if a pilot needs it.
 import { formatDate, formatMoney, formatPct } from './format';
-import { DIMENSIONS, breakdownRows, headline, periodLabel, rowLabel, snapshotIntegrity, snapshotReport, stepText, type SnapshotView } from './finopsReport';
+import { DIMENSIONS, breakdownRows, headline, periodLabel, rowLabel, snapshotIntegrity, shownSteps, snapshotReport, stepText, type SnapshotView } from './finopsReport';
 
 export type Block =
   | { kind: 'title'; text: string }
@@ -48,9 +48,10 @@ export function pdfModel(v: SnapshotView, orgName: string): Block[] {
     ['Not attributed', m(s.unexplained)],
   ] });
 
-  if (r.next_steps.length) {
+  const steps = shownSteps(r);
+  if (steps.length) {
     out.push({ kind: 'heading', text: 'Next steps' });
-    r.next_steps.forEach((st, i) => {
+    steps.forEach((st, i) => {
       const t = stepText(st, r);
       const title = t.title.replace(/`/g, '');
       out.push({ kind: 'para', text: `${i + 1}. ${title}${t.detail ? `${/[.!?]$/.test(title) ? '' : '.'} ${t.detail}` : ''}` });
