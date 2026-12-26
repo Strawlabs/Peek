@@ -1,0 +1,8 @@
+﻿Claude spend report,2026-10-01 to 2026-10-31
+
+Date,User Email,Model,Product,Input Tokens,Output Tokens,Cache Read Tokens,Spend (USD)
+2026-10-03,Alice@Acme.test,claude-sonnet,Claude,2000,1000,0,4.10
+2026-10-03,bob@acme.test,claude-sonnet,Claude Code,600,400,,1.20
+2026-10-04,carol@acme.test,claude-sonnet,Claude,0,0,0,0
+2026-10-04,dave@acme.test,claude-sonnet,Claude,,,,
+2026-10-05,contractor@other.test,claude-opus,Claude,500,500,,2.75

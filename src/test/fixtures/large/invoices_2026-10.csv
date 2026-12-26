@@ -1,0 +1,6 @@
+vendor,invoice_number,invoice_date,billing_period_start,billing_period_end,currency,invoice_total,account_id,line_number,description,charge_category,charge_type,tool,plan,publisher,model,quantity,unit,unit_price,list_cost,line_amount,owner_email,owner_team
+"Anthropic, PBC",SYNTHETIC-ANT-2026-10,2026-11-01,2026-10-01,2026-10-31,USD,24459.18,meridian,1,Claude Enterprise seats,Purchase,seat_fee,Claude Enterprise,Enterprise,Anthropic,,120,seat_month,40.00,,4800.00,,
+"Anthropic, PBC",SYNTHETIC-ANT-2026-10,2026-11-01,2026-10-01,2026-10-31,USD,24459.18,meridian,2,API usage,Usage,usage,API,,Anthropic,,,,,19782.03,17803.83,,
+"Anthropic, PBC",SYNTHETIC-ANT-2026-10,2026-11-01,2026-10-01,2026-10-31,USD,24459.18,meridian,3,Usage credits,Usage,usage,Claude Enterprise,,Anthropic,,,,,48.40,43.56,,
+"Anthropic, PBC",SYNTHETIC-ANT-2026-10,2026-11-01,2026-10-01,2026-10-31,USD,24459.18,meridian,4,Sales tax,Tax,tax,,,,,,,,,1811.79,,
+OpenAI LLC,SYNTHETIC-OAI-2026-10,2026-11-01,2026-10-01,2026-10-31,USD,700.00,,1,ChatGPT Business seats,Purchase,seat_fee,ChatGPT Business,Business,OpenAI,,28,seat_month,25.00,,700.00,,

@@ -111,17 +111,14 @@ export const SpendAnalyticsScreen: React.FC = () => {
     return { team, spent, limit, pct: Math.min((spent / limit) * 100, 100) };
   }).sort((a, b) => b.pct - a.pct);
 
-  // Forecasting
-  const daysElapsed = dateRange === 'all' ? 30 : (dateRange === '7d' ? 7 : 30);
+  // Run rate: this range's daily average, carried forward. Not a forecast.
+  const firstRequest = filteredRequests.reduce((t, r) => Math.min(t, r.timestamp), now);
+  const daysElapsed = dateRange === '7d' ? 7 : dateRange === '30d' ? 30 : Math.max(1, Math.ceil((now - firstRequest) / 86400000));
   const today = new Date();
   const dayOfMonth = today.getDate();
   const daysInMonth = new Date(today.getFullYear(), today.getMonth() + 1, 0).getDate();
   const projectedMonthly = dayOfMonth > 0 ? (totalCost / daysElapsed) * daysInMonth : 0;
   const projectedNext7 = (totalCost / daysElapsed) * 7;
-
-  // Efficiency score: penalise blocked/flagged, reward low avg cost
-  const violationRate = totalRequests > 0 ? (filteredRequests.filter(r => r.status !== 'Optimal').length / totalRequests) : 0;
-  const efficiencyScore = Math.max(0, Math.min(100, Math.round(100 - (violationRate * 40) - (avgCostPerReq > 0.01 ? 10 : 0))));
 
   // Pagination
   const sortedFiltered = [...filteredRequests].sort((a, b) => b.timestamp - a.timestamp);
@@ -394,25 +391,18 @@ export const SpendAnalyticsScreen: React.FC = () => {
       <section className="glass-card rounded-xl p-6 bg-gradient-to-br from-surface-container to-surface-container-low border border-primary/10">
         <div className="flex items-center gap-2 mb-5">
           <span className="material-symbols-outlined text-primary" style={{ fontVariationSettings: "'FILL' 1" }}>analytics</span>
-          <h3 className="font-headline-sm text-headline-sm text-on-surface">Cost Forecasting & Efficiency</h3>
+          <h3 className="font-headline-sm text-headline-sm text-on-surface">Run rate</h3>
         </div>
-        <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
+        <div className="grid grid-cols-2 md:grid-cols-3 gap-4">
           <div className="p-4 rounded-xl bg-surface-container-high border border-outline-variant">
-            <p className="text-label-sm text-on-surface-variant uppercase tracking-wider mb-2">Projected This Month</p>
+            <p className="text-label-sm text-on-surface-variant uppercase tracking-wider mb-2">A Month At This Rate</p>
             <span className="text-headline-sm font-bold text-on-surface">${projectedMonthly.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 4 })}</span>
-            <p className="text-xs text-on-surface-variant mt-1">Based on current daily rate</p>
+            <p className="text-xs text-on-surface-variant mt-1">Daily average × days this month</p>
           </div>
           <div className="p-4 rounded-xl bg-surface-container-high border border-outline-variant">
-            <p className="text-label-sm text-on-surface-variant uppercase tracking-wider mb-2">Next 7 Days Est.</p>
+            <p className="text-label-sm text-on-surface-variant uppercase tracking-wider mb-2">7 Days At This Rate</p>
             <span className="text-headline-sm font-bold text-on-surface">${projectedNext7.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 4 })}</span>
-            <p className="text-xs text-on-surface-variant mt-1">Linear extrapolation</p>
-          </div>
-          <div className="p-4 rounded-xl bg-surface-container-high border border-outline-variant">
-            <p className="text-label-sm text-on-surface-variant uppercase tracking-wider mb-2">Efficiency Score</p>
-            <span className={`text-headline-sm font-bold ${efficiencyScore >= 90 ? 'text-emerald-400' : efficiencyScore >= 70 ? 'text-amber-400' : 'text-rose-400'}`}>
-              {efficiencyScore} / 100
-            </span>
-            <p className="text-xs text-on-surface-variant mt-1">{violationRate > 0 ? `${(violationRate * 100).toFixed(1)}% violation rate` : 'No violations'}</p>
+            <p className="text-xs text-on-surface-variant mt-1">Daily average × 7</p>
           </div>
           <div className="p-4 rounded-xl bg-surface-container-high border border-outline-variant">
             <p className="text-label-sm text-on-surface-variant uppercase tracking-wider mb-2">Avg Cost / Request</p>
@@ -452,7 +442,7 @@ export const SpendAnalyticsScreen: React.FC = () => {
               {paginatedRequests.length === 0 && (
                 <tr>
                   <td colSpan={8} className="px-6 py-12 text-center text-on-surface-variant">
-                    No requests found for this period. Try running some requests in the Proxy Playground.
+                    No gateway requests found for this period.
                   </td>
                 </tr>
               )}

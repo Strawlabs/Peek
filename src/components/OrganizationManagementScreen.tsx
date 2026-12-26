@@ -12,7 +12,6 @@ export const OrganizationManagementScreen: React.FC = () => {
 
   const [showCreateModal, setShowCreateModal] = useState(false);
   const [newOrgName, setNewOrgName] = useState('');
-  const [newPlan, setNewPlan] = useState<'Starter' | 'Pro' | 'Enterprise'>('Enterprise');
   const [submitting, setSubmitting] = useState(false);
   const [toast, setToast] = useState<{ message: string; type: 'success' | 'error' } | null>(null);
 
@@ -26,7 +25,7 @@ export const OrganizationManagementScreen: React.FC = () => {
     if (!newOrgName.trim()) return;
     setSubmitting(true);
     try {
-      await createOrganization(newOrgName.trim(), newPlan);
+      await createOrganization(newOrgName.trim());
       showNotification(`🎉 Organization "${newOrgName}" created and activated!`, 'success');
       setNewOrgName('');
       setShowCreateModal(false);
@@ -58,7 +57,7 @@ export const OrganizationManagementScreen: React.FC = () => {
           </nav>
           <h2 className="font-headline-lg text-headline-lg text-on-surface font-bold">Multi-Tenant Organizations</h2>
           <p className="font-body-md text-body-md text-on-surface-variant mt-1">
-            Manage multi-tenant enterprise isolation, subscriptions, and active organization contexts.
+            Manage multi-tenant enterprise isolation and active organization contexts.
           </p>
         </div>
 
@@ -82,12 +81,9 @@ export const OrganizationManagementScreen: React.FC = () => {
           <div>
             <div className="flex items-center gap-2">
               <span className="text-[10px] font-bold uppercase tracking-wider text-primary">Active Organization Context</span>
-              <span className="px-2 py-0.5 rounded text-[9px] uppercase font-extrabold bg-primary/20 text-primary border border-primary/30">
-                {currentOrganization.subscriptionPlan} Plan
-              </span>
             </div>
             <h3 className="font-headline-md text-headline-md font-bold text-on-surface mt-0.5">{currentOrganization.name}</h3>
-            <p className="text-xs text-on-surface-variant font-mono mt-0.5">Org ID: {currentOrganization.id} &bull; Region: {currentOrganization.region || 'US-East'}</p>
+            <p className="text-xs text-on-surface-variant font-mono mt-0.5">Org ID: {currentOrganization.id}</p>
           </div>
         </div>
 
@@ -121,31 +117,11 @@ export const OrganizationManagementScreen: React.FC = () => {
                     <div className="w-10 h-10 rounded-xl bg-surface-container border border-outline-variant flex items-center justify-center font-bold text-lg text-primary">
                       {org.name.charAt(0)}
                     </div>
-                    <span className={`px-2.5 py-0.5 rounded-full text-[10px] uppercase font-extrabold ${
-                      org.subscriptionPlan === 'Enterprise'
-                        ? 'bg-purple-950/50 text-purple-300 border border-purple-800/40'
-                        : org.subscriptionPlan === 'Pro'
-                        ? 'bg-sky-950/50 text-sky-300 border border-sky-800/40'
-                        : 'bg-surface-container text-on-surface-variant border border-outline-variant'
-                    }`}>
-                      {org.subscriptionPlan}
-                    </span>
                   </div>
 
                   <div>
                     <h4 className="font-bold text-base text-on-surface">{org.name}</h4>
                     <p className="text-xs font-mono text-on-surface-variant mt-0.5">ID: {org.id}</p>
-                  </div>
-
-                  <div className="bg-surface-container/60 p-3 rounded-xl border border-outline-variant/30 text-xs font-mono space-y-1 text-on-surface-variant">
-                    <div className="flex justify-between">
-                      <span>Telemetry Isolation:</span>
-                      <span className="text-emerald-400 font-bold">Enabled</span>
-                    </div>
-                    <div className="flex justify-between">
-                      <span>Data Region:</span>
-                      <span className="text-on-surface font-bold">{org.region || 'US-East'}</span>
-                    </div>
                   </div>
                 </div>
 
@@ -193,19 +169,6 @@ export const OrganizationManagementScreen: React.FC = () => {
                   required
                   className="w-full bg-surface-container border border-outline-variant rounded-xl px-3.5 py-2.5 text-body-sm text-on-surface focus:outline-none focus:border-primary"
                 />
-              </div>
-
-              <div>
-                <label className="block text-xs font-bold text-on-surface-variant uppercase mb-1.5">Subscription Plan</label>
-                <select
-                  value={newPlan}
-                  onChange={(e) => setNewPlan(e.target.value as 'Starter' | 'Pro' | 'Enterprise')}
-                  className="w-full bg-surface-container border border-outline-variant rounded-xl px-3.5 py-2.5 text-body-sm text-on-surface focus:outline-none"
-                >
-                  <option value="Starter">Starter Plan</option>
-                  <option value="Pro">Pro Plan</option>
-                  <option value="Enterprise">Enterprise Tier</option>
-                </select>
               </div>
             </div>
 

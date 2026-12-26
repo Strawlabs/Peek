@@ -5,7 +5,7 @@ import { supabase } from '../lib/supabase';
 type ToastType = 'success' | 'error' | 'info';
 
 export const UsersScreen: React.FC = () => {
-  const { users: rawUsers, deleteUser, updateUserRole, activateUser, inviteUser, currentUserRole } = useAppState();
+  const { users: rawUsers, deleteUser, updateUserRole, activateUser, refreshUsers, currentUserRole, currentOrganization } = useAppState();
 
   // Deduplicate by email — keep the last (most recently added) entry per email
   const users = rawUsers.reduce<typeof rawUsers>((acc, user) => {
@@ -51,7 +51,7 @@ export const UsersScreen: React.FC = () => {
       // Pass redirectTo from the browser so it always points to THIS app,
       // not whatever Site URL is set in the Supabase dashboard.
       const { data, error } = await supabase.functions.invoke('invite-user', {
-        body: { email, name, role, redirectTo: window.location.origin + '/' },
+        body: { email, name, role, org_id: currentOrganization.id, redirectTo: window.location.origin + '/' },
       });
 
       if (error || data?.error) {
@@ -66,22 +66,18 @@ export const UsersScreen: React.FC = () => {
         }
         showToast(`❌ ${msg}`, 'error');
       } else {
-        // Edge Function already upserted the user in DB — optimistically add to local state
-        // (realtime subscription will also catch it, but let's give instant feedback)
-        inviteUser(name, email, role);
-        showToast(`✅ Invitation sent to ${email}! They will receive an email to set their password.`, 'success');
+        // The Edge Function wrote the membership and profile; reload from the DB.
+        await refreshUsers();
+        showToast(data?.linkType === 'added'
+          ? `✅ ${email} already had a Peek account and now has access. No email was sent.`
+          : `✅ Invitation sent to ${email}! They will receive an email to set their password.`, 'success');
         setName('');
         setEmail('');
         setShowInvite(false);
       }
     } catch (err) {
-      // Fallback: if Edge Function is not deployed yet, use the local-only path
-      console.warn('[UsersScreen] Edge function unavailable, falling back to local invite:', err);
-      inviteUser(name, email, role);
-      showToast(`⚠️ Invitation added locally (Edge Function not deployed). Deploy "invite-user" function to send real emails.`, 'info');
-      setName('');
-      setEmail('');
-      setShowInvite(false);
+      console.warn('[UsersScreen] invite failed:', err);
+      showToast('❌ The invitation could not be sent. Nothing was changed; please try again.', 'error');
     } finally {
       setSending(false);
     }

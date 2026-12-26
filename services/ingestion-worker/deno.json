@@ -1,0 +1,9 @@
+{
+  "tasks": {
+    "dev": "deno run --allow-net --allow-env --allow-read --allow-write=.evidence --allow-sys=hostname --env-file=.env.local main.ts",
+    "check": "deno check main.ts"
+  },
+  "compilerOptions": {
+    "strict": true
+  }
+}

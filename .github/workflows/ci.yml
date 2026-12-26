@@ -4,7 +4,8 @@ on:
   push:
     branches: [main, develop]
   pull_request:
-    branches: [main, develop]
+    # claude/** covers stacked PRs (e.g. S3 on top of the S1 branch).
+    branches: [main, develop, 'claude/**']
 
 # Cancel in-progress runs for the same branch/PR
 concurrency:
@@ -72,7 +73,8 @@ jobs:
       - name: Setup Supabase CLI
         uses: supabase/setup-cli@v1
         with:
-          version: latest
+          # Pinned: resolving 'latest' calls the GitHub API and can hit its rate limit.
+          version: 2.113.0
 
       - name: Validate supabase/config.toml
         run: |
@@ -104,6 +106,8 @@ jobs:
         run: |
           echo "Checking Edge Functions..."
           for dir in supabase/functions/*/; do
+            # _shared holds modules imported by functions; it is not deployed.
+            case "$(basename "$dir")" in _*) continue ;; esac
             if [ -f "$dir/index.ts" ]; then
               echo "  ✅ $(basename $dir)/index.ts exists"
             else
@@ -113,7 +117,30 @@ jobs:
           echo "✅ All Edge Functions have entry points"
 
   # ──────────────────────────────────────────────────────────────
-  # Job 3: Security Audit (No Hardcoded Secrets)
+  # Job 3: Apply all migrations to a real Postgres and run pgTAP
+  #        (tenant isolation / RLS tests in supabase/tests/database)
+  # ──────────────────────────────────────────────────────────────
+  supabase-db-tests:
+    name: Supabase — Migrations & RLS Tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Supabase CLI
+        uses: supabase/setup-cli@v1
+        with:
+          # Pinned: resolving 'latest' calls the GitHub API and can hit its rate limit.
+          version: 2.113.0
+
+      - name: Start database and apply migrations
+        run: supabase db start
+
+      - name: Run database tests
+        run: supabase test db
+
+  # ──────────────────────────────────────────────────────────────
+  # Job 4: Security Audit (No Hardcoded Secrets)
   # ──────────────────────────────────────────────────────────────
   security:
     name: Security — Secret Leak Scan
@@ -133,6 +160,10 @@ jobs:
           fi
           if grep -rn "eyJhbG" src/ --include="*.ts" --include="*.tsx" | grep -v "import.meta.env" | grep -v "placeholder" | grep -v "\.test\." | grep -v "setup\.ts"; then
             VIOLATIONS="$VIOLATIONS\n  Found hardcoded JWT/anon key in src/"
+          fi
+          # Provider secrets (OpenAI, Anthropic, Cursor) and Peek virtual keys
+          if grep -rnE "sk-(proj|admin|ant-(api|admin)[0-9]*)-[A-Za-z0-9_-]{20,}|crsr_[A-Za-z0-9]{32,}|pk_live_[0-9a-f]{48}" src/ supabase/ --include="*.ts" --include="*.tsx" --include="*.sql"; then
+            VIOLATIONS="$VIOLATIONS\n  Found what looks like a real provider or Peek key"
           fi
           if [ -n "$VIOLATIONS" ]; then
             echo "❌ Secret leak detected:$VIOLATIONS"
@@ -157,3 +188,43 @@ jobs:
             exit 1
           fi
           echo "✅ No real .env secret files tracked in git"
+
+  # ──────────────────────────────────────────────────────────────
+  # Job 5: Ingestion worker on Deno (the runtime it ships on)
+  # ──────────────────────────────────────────────────────────────
+  worker-deno:
+    name: Worker — Deno check & tests
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: services/ingestion-worker
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Deno (same version as the worker image)
+        uses: denoland/setup-deno@v2
+        with:
+          deno-version: v2.1.4
+
+      - name: Type-check the worker and its tests
+        run: deno check --frozen main.ts worker_test.ts
+
+      # Task loop, envelope opening and the Anthropic client against the
+      # in-process mock and recorded faults (429, 410, 403, HIPAA 400, outage,
+      # revoked key). No permissions: nothing reaches the network.
+      - name: Deno tests
+        run: deno test --frozen worker_test.ts
+
+  # ──────────────────────────────────────────────────────────────
+  # Job 6: Worked examples of the target architecture
+  # ──────────────────────────────────────────────────────────────
+  examples:
+    name: Architecture — worked examples
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Validate every worked example (exact decimals)
+        run: python3 -I scripts/validate_examples.py

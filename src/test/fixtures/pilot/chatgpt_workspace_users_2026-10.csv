@@ -1,0 +1,4 @@
+cadence,period_start,period_end,name,email,department,user_status,messages,gpt_messages,tool_messages,project_messages
+daily,2026-10-02,2026-10-02,Alice Example,alice@acme.test,Engineering,enabled,1,0,0,
+daily,2026-10-02,2026-10-02,Frank Example,frank@acme.test,Sales,enabled,1,1,0,0
+daily,2026-10-02,2026-10-02,Gina Example,gina@acme.test,Sales,enabled,0,0,0,0
