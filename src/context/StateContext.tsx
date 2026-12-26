@@ -4,6 +4,7 @@ import type { User as SupabaseAuthUser } from '@supabase/supabase-js';
 import { supabase } from '../lib/supabase';
 import { isMemberRole, memberRoleToUiRole, pickCurrentOrg } from '../lib/security';
 import type { MemberRole } from '../lib/security';
+import { authErrorText } from '../lib/signIn';
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -96,7 +97,6 @@ interface StateContextType {
   currentOrganization: Organization;
   switchOrganization: (orgId: string) => void;
   createOrganization: (name: string) => Promise<void>;
-  sendPasswordResetEmail: (email: string) => Promise<{ success: boolean; error?: string }>;
   requests: TelemetryRequest[];
   policies: Policy[];
   budgets: Record<string, Budget>;
@@ -425,7 +425,7 @@ export const StateProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     const { error } = await supabase.auth.updateUser({ password });
     if (error) {
       console.error('[Peek] Failed to update password:', error.message);
-      return { success: false, error: error.message };
+      return { success: false, error: authErrorText(error) };
     }
     return { success: true, error: null };
   };
@@ -548,20 +548,9 @@ export const StateProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     setUsers((data ?? []) as User[]);
   };
 
-  const sendPasswordResetEmail = async (email: string): Promise<{ success: boolean; error?: string }> => {
-    const { error } = await supabase.auth.resetPasswordForEmail(email, {
-      redirectTo: window.location.origin + '/'
-    });
-    if (error) {
-      return { success: false, error: error.message };
-    }
-    return { success: true };
-  };
-
   return (
     <StateContext.Provider value={{
       organizations, currentOrganization, switchOrganization, createOrganization,
-      sendPasswordResetEmail,
       requests, policies, budgets, users, apiKeys, loading, error, currentUserRole, currentMemberRole,
       updateBudgetLimit, togglePolicy, addPolicy,
       refreshUsers, deleteUser, updateUserRole, activateUser,
